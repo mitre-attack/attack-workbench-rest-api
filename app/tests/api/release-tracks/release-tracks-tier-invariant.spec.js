@@ -176,6 +176,36 @@ describe('Release-track cross-tier revision uniqueness', function () {
     expect(occurrences(latest, revisionB)).toEqual(['candidates']);
   });
 
+  it('queues only one latest candidate alongside an exact pin across new revisions', async function () {
+    const revisionA = await createTechnique('Queue Invariant');
+    const track = await createTrack('Queue Invariant Track');
+    await put(`/api/release-tracks/${track.id}/config`, {
+      member_sync: { strategy: 'track_latest', supplant: { behavior: 'queue' } },
+    });
+    await post(`/api/release-tracks/${track.id}/candidates`, {
+      object_refs: [{ id: revisionA.stix.id, modified: revisionA.stix.modified }],
+    });
+
+    const revisionB = await createTechnique('Queue Invariant v2', revisionA);
+    const afterSecondRevision = await getLatest(track.id);
+    expect(afterSecondRevision.candidates.map((entry) => entry.object_modified)).toEqual([
+      revisionA.stix.modified,
+      'latest',
+    ]);
+
+    const revisionC = await createTechnique('Queue Invariant v3', revisionB);
+    const afterThirdRevision = await getLatest(track.id);
+    expect(afterThirdRevision.candidates.map((entry) => entry.object_modified)).toEqual([
+      revisionA.stix.modified,
+      'latest',
+    ]);
+    expect(afterThirdRevision.candidates[1].name).toBe(revisionC.stix.name);
+    expect(revisionC.workspace.release_tracks).toContainEqual(
+      expect.objectContaining({ id: track.id, tier: 'candidates' }),
+    );
+    expect(afterThirdRevision.modified).toBe(afterSecondRevision.modified);
+  });
+
   it('repairs a legacy member/candidate duplicate during manual promotion', async function () {
     const technique = await createTechnique('Tier Invariant Promote');
     const track = await createTrack('Tier Invariant Promote Track');

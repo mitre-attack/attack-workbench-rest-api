@@ -330,6 +330,10 @@ When promoting objects between tiers, conflicts can occur if multiple versions o
 
 Note: revision-sync enrollment (`config.member_sync`, strategy `track_latest`) resolves its overlaps through the `supplant` config rather than these policies — see [member-sync-strategies.md](../../developer/release-tracks/member-sync-strategies.md).
 
+With `supplant.behavior: queue`, an older exact pin can coexist with a single
+`latest` entry for the same object. Once that entry is in candidates or staged,
+it follows subsequent revisions in its current tier.
+
 #### Conflict Resolution Policies
 
 Release tracks can be configured with different policies for handling tier-transition conflicts:

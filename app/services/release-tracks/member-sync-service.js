@@ -272,11 +272,7 @@ async function processMemberSync(trackId, snapshot, event) {
   // A dynamic selector already follows the newly-created revision. Queueing a
   // second `latest` entry would create an indistinguishable cross-tier
   // duplicate, so retain the existing workflow entry and move its backref.
-  if (
-    mode === 'queue' &&
-    existingEntry &&
-    revisionReference.isLatest(existingEntry.object_modified)
-  ) {
+  if (mode === 'queue' && dynamicWorkflowEntry) {
     await snapshotService.emitContentsChanged(trackId, snapshot);
     return null;
   }
