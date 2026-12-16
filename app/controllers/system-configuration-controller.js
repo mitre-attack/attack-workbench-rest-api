@@ -1,8 +1,54 @@
 'use strict';
 
+const { z } = require('zod');
 const systemConfigurationService = require('../services/system/system-configuration-service');
 const { SystemConfigurationService } = require('../services/system/system-configuration-service');
 const logger = require('../lib/logger');
+
+const instanceBannerSchema = z
+  .strictObject({
+    enabled: z.boolean(),
+    message: z.string().max(240),
+    color: z.enum(['amber', 'blue', 'green', 'purple']),
+  })
+  .refine(({ enabled, message }) => !enabled || message.trim().length > 0, {
+    path: ['message'],
+    message: 'An enabled banner requires a message',
+  });
+
+exports.retrieveDisplayedInstanceBanner = async function (req, res, next) {
+  try {
+    const { enabled, message, color } = await systemConfigurationService.retrieveInstanceBanner();
+    res.set('Cache-Control', 'no-store');
+    if (!enabled) return res.sendStatus(204);
+    return res.status(200).json({ message, color });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.retrieveInstanceBanner = async function (req, res, next) {
+  try {
+    const settings = await systemConfigurationService.retrieveInstanceBanner();
+    return res.set('Cache-Control', 'no-store').status(200).json(settings);
+  } catch (err) {
+    return next(err);
+  }
+};
+
+exports.setInstanceBanner = async function (req, res, next) {
+  const result = instanceBannerSchema.safeParse(req.body);
+  if (!result.success) {
+    return res.status(400).json({ message: result.error.issues[0].message });
+  }
+
+  try {
+    const settings = await systemConfigurationService.setInstanceBanner(result.data);
+    return res.status(200).json(settings);
+  } catch (err) {
+    return next(err);
+  }
+};
 
 exports.retrieveSystemVersion = function (req, res, next) {
   try {

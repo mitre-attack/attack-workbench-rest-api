@@ -1,4 +1,58 @@
 paths:
+  /api/config/instance-banner:
+    get:
+      summary: 'Get the displayed instance banner'
+      operationId: 'config-get-instance-banner'
+      tags:
+        - 'System Configuration'
+      responses:
+        '200':
+          description: 'Public banner content.'
+          content:
+            application/json:
+              schema:
+                $ref: '../components/system-configuration.yml#/components/schemas/instance-banner'
+        '204':
+          description: 'The banner is disabled.'
+
+  /api/config/instance-banner/settings:
+    get:
+      summary: 'Get instance banner settings'
+      operationId: 'config-get-instance-banner-settings'
+      tags:
+        - 'System Configuration'
+      responses:
+        '200':
+          description: 'Saved settings, including when the banner is disabled.'
+          content:
+            application/json:
+              schema:
+                $ref: '../components/system-configuration.yml#/components/schemas/instance-banner-settings'
+        '401':
+          description: 'Administrator access required.'
+    put:
+      summary: 'Replace instance banner settings'
+      operationId: 'config-put-instance-banner-settings'
+      tags:
+        - 'System Configuration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/system-configuration.yml#/components/schemas/instance-banner-settings'
+      responses:
+        '200':
+          description: 'Saved settings.'
+          content:
+            application/json:
+              schema:
+                $ref: '../components/system-configuration.yml#/components/schemas/instance-banner-settings'
+        '400':
+          description: 'Invalid banner settings. An enabled banner requires a non-blank message.'
+        '401':
+          description: 'Administrator access required.'
+
   /api/config/system-version:
     get:
       summary: 'Get the REST API build information'

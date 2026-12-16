@@ -11,6 +11,23 @@ const router = express.Router();
 router.route('/config/system-version').get(systemConfigurationController.retrieveSystemVersion);
 
 router
+  .route('/config/instance-banner')
+  .get(systemConfigurationController.retrieveDisplayedInstanceBanner);
+
+router
+  .route('/config/instance-banner/settings')
+  .get(
+    authn.authenticate,
+    authz.requireRole(authz.admin),
+    systemConfigurationController.retrieveInstanceBanner,
+  )
+  .put(
+    authn.authenticate,
+    authz.requireRole(authz.admin),
+    systemConfigurationController.setInstanceBanner,
+  );
+
+router
   .route('/config/allowed-values')
   .get(
     authn.authenticate,

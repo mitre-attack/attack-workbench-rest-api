@@ -2,6 +2,7 @@
 
 const allowedValuesService = require('./allowed-values-service');
 const config = require('../../config/config');
+const instanceBannerRepository = require('../../repository/instance-banner-repository');
 const systemConfigurationRepository = require('../../repository/system-configurations-repository');
 const userAccountsService = require('./user-accounts-service');
 const identitiesService = require('../stix/identities-service');
@@ -267,6 +268,17 @@ class SystemConfigurationService extends BaseService {
     }
 
     return systemConfig.organization_namespace;
+  }
+
+  async retrieveInstanceBanner() {
+    const settings = await instanceBannerRepository.retrieve();
+    const { enabled = false, message = '', color = 'amber' } = settings ?? {};
+    return { enabled, message, color };
+  }
+
+  async setInstanceBanner(settings) {
+    await instanceBannerRepository.save(settings);
+    return settings;
   }
 
   /**
