@@ -39,6 +39,7 @@ JSON configuration files, or a combination of both.
       - [Static Marking Definitions](#static-marking-definitions)
     - [ATT\&CK Specific](#attck-specific)
   - [STIX graph-write exclusion](#stix-graph-write-exclusion)
+  - [Instance Banner](#instance-banner)
   - [Additional Resources](#additional-resources)
 
 ---
@@ -837,6 +838,12 @@ Recovery procedure:
 
 This recovery does not rebuild embedded-reference metadata or roll back partial
 work. See [lifecycle workflow semantics](../user/revoke-workflow.md).
+
+## Instance Banner
+
+In Workbench, go to **Dashboard → Organization Settings → Instance Banner**. Enter an instance identifier or a notice, choose a background color, turn on **Show instance banner**, and select **Save banner**. Use a second line to include a notice with the identifier.
+
+The banner is off by default. Once enabled, its message is visible to anyone who opens Workbench, including signed-out visitors. Changes appear immediately in the tab where you save them. Other open tabs pick them up on reload. Turn off **Show instance banner** and save to hide it and keep the message and color for later use.
 
 ## Additional Resources
 

@@ -159,6 +159,12 @@ workflow does not create arbitrary schema properties. See the
 [operator procedures](../admin/configuration.md#allowed-values) for initialization,
 adding values, ADM upgrades, and API usage.
 
+## Instance Banner
+
+The instance banner lives in a singleton document in the `instancebanners` collection with the ID `instance-banner`. The API supplies disabled defaults when the document is absent. An atomic upsert replaces the visibility, message, and color together. The banner document persists across updates to the versioned organization identity configuration.
+
+The [Instance Banner API](../user/instance-banner.md) exposes enabled content through its public route and the saved configuration through its administrator routes.
+
 ## Sample Objects
 
 ### Technique Object Example

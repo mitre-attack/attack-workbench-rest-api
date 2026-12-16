@@ -1,5 +1,25 @@
 components:
   schemas:
+    instance-banner:
+      type: object
+      required: [message, color]
+      properties:
+        message:
+          type: string
+          maxLength: 240
+          description: 'Plain text. Line breaks are preserved.'
+        color:
+          type: string
+          enum: [amber, blue, green, purple]
+    instance-banner-settings:
+      allOf:
+        - $ref: '#/components/schemas/instance-banner'
+        - type: object
+          required: [enabled]
+          properties:
+            enabled:
+              type: boolean
+
     system-version:
       type: object
       required:

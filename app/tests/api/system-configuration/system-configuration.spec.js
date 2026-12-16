@@ -3,6 +3,8 @@ const { expect } = require('expect');
 
 const database = require('../../../lib/database-in-memory');
 const databaseConfiguration = require('../../../lib/database-configuration');
+const systemConfigurationService = require('../../../services/system/system-configuration-service');
+const UserAccount = require('../../../models/user-account-model');
 const login = require('../../shared/login');
 const config = require('../../../config/config');
 const logger = require('../../../lib/logger');
@@ -352,6 +354,71 @@ describe('System Configuration API', function () {
       .set('Accept', 'application/json')
       .set('Cookie', `${passportCookie.name}=${passportCookie.value}`)
       .expect(204);
+  });
+
+  describe('Instance banner', function () {
+    const url = '/api/config/instance-banner';
+    const settingsUrl = `${url}/settings`;
+    const enabledBanner = {
+      enabled: true,
+      message: 'Production\nMaintenance Friday at 5 PM',
+      color: 'purple',
+    };
+    const asAdmin = (method) =>
+      request(app)
+        [method](settingsUrl)
+        .set('Cookie', `${passportCookie.name}=${passportCookie.value}`);
+
+    it('defaults to disabled and saves multiline text across requests and visibility changes', async function () {
+      await request(app).get(url).expect(204);
+      expect((await asAdmin('get').expect(200)).body).toEqual({
+        enabled: false,
+        message: '',
+        color: 'amber',
+      });
+
+      expect((await asAdmin('put').send(enabledBanner).expect(200)).body).toEqual(enabledBanner);
+      const { message, color } = enabledBanner;
+      const visible = await request(app).get(url).expect(200).expect('Cache-Control', 'no-store');
+      expect(visible.body).toEqual({ message, color });
+
+      const disabledBanner = { ...enabledBanner, enabled: false };
+      await asAdmin('put').send(disabledBanner).expect(200);
+      await request(app).get(url).expect(204);
+      expect((await asAdmin('get').expect(200)).body).toEqual(disabledBanner);
+
+      await asAdmin('put')
+        .send({ ...disabledBanner, enabled: true })
+        .expect(200);
+      expect((await request(app).get(url).expect(200)).body).toEqual({ message, color });
+    });
+
+    it('rejects invalid changes and restricts settings to administrators', async function () {
+      await asAdmin('put')
+        .send({ ...enabledBanner, message: ' \n ' })
+        .expect(400);
+      await asAdmin('put')
+        .send({ ...enabledBanner, color: 'invalid' })
+        .expect(400);
+      await asAdmin('put')
+        .send({ ...enabledBanner, message: 'x'.repeat(241) })
+        .expect(400);
+      await request(app).put(settingsUrl).send(enabledBanner).expect(401);
+      await request(app).get(settingsUrl).expect(401);
+
+      const { id, role } = await systemConfigurationService.retrieveAnonymousUserAccount();
+      try {
+        await UserAccount.updateOne({ id }, { $set: { role: 'visitor' } });
+        const asVisitor = await login.loginAnonymous(app);
+        const cookie = `${asVisitor.name}=${asVisitor.value}`;
+        await request(app).get(url).set('Cookie', cookie).expect(200);
+        await request(app).get(settingsUrl).set('Cookie', cookie).expect(401);
+        await request(app).put(settingsUrl).set('Cookie', cookie).send(enabledBanner).expect(401);
+      } finally {
+        await UserAccount.updateOne({ id }, { $set: { role } });
+      }
+      expect((await asAdmin('get').expect(200)).body).toEqual(enabledBanner);
+    });
   });
 
   after(async function () {
