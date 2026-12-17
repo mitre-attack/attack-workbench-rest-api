@@ -4,6 +4,10 @@ Release-track snapshots are authoritative. Object documents carry
 `workspace.release_tracks` as a derived current-snapshot index used for
 navigation and mutation protection.
 
+With the `queue` policy, a new revision can turn the previous `latest` entry
+into an exact pin. The server updates release-track references on both the
+previous and newest revisions to match the new snapshot.
+
 ## Durable records
 
 Every snapshot membership change creates a document in

@@ -80,8 +80,8 @@ sync strategy determines what workflow action (if any) to take:
   `object_modified: "latest"`. The exact released member remains unchanged.
 - **Object referenced only in `candidates`/`staged`:** a dynamic selector
   already follows the new revision. `replace` may reset or preserve its
-  workflow standing; `queue` cannot add a second indistinguishable `"latest"`
-  entry; and `ignore` leaves workflow standing unchanged. If the existing
+  workflow standing; `queue` pins the previous revision and adds a new
+  `"latest"` candidate; and `ignore` leaves workflow standing unchanged. If the existing
   workflow entry is explicitly timestamp-pinned, the supplant policy can
   replace it with `"latest"`, queue a dynamic candidate beside it, or retain
   the exact pin.
@@ -292,7 +292,9 @@ staged: []  # v26 removed
 ###### `"queue"`
 
 Keep an exact older revision where it is and add a dynamic `"latest"`
-candidate alongside it.
+candidate alongside it. As newer revisions arrive, each previous `"latest"`
+entry becomes an exact pin in its current tier with its existing status and
+metadata. The new `"latest"` entry starts in candidates.
 
 This setting allows both revisions to coexist and progress through the workflow independently. It is useful when a previous revision needs to ship in an imminent release while a newer revision is still being developed for a subsequent release.
 
@@ -329,12 +331,11 @@ staged:
     object_status: "reviewed"
 ```
 
-**Note:** `queue` can preserve parallel work only when the incumbent entry is
-an exact timestamp. If it is already `"latest"`, a second dynamic entry would
-be indistinguishable, so the existing selector simply continues following the
-object. Multiple exact/dynamic selectors can otherwise coexist across
-`candidates` and `staged`; release-time resolution occurs before the configured
-promotion conflict policy is applied.
+**Note:** Multiple exact pins can coexist with one `"latest"` selector
+across `candidates` and `staged`. In the example above, creating v28 pins
+v27 in candidates and adds `"latest"` for v28. Creating v29 then leaves v27
+and v28 pinned beside `"latest"` for v29 in that same tier. Release-time
+resolution occurs before the configured promotion conflict policy is applied.
 
 ###### `"ignore"`
 
@@ -646,7 +647,7 @@ This can lead to interesting scenarios:
 
 ### Interaction with Conflict Resolution Policies
 
-When `supplant.behavior` is `queue`, an exact selector and a dynamic selector
+When `supplant.behavior` is `queue`, multiple exact selectors and a dynamic selector
 for the same object can coexist across `candidates` and `staged`. This creates
 potential for conflicts during promotion:
 
@@ -781,7 +782,7 @@ The following matrix summarizes the behavior for each combination of settings:
 | New revision created (exact older candidate as WIP) | Replace with `"latest"` as WIP | Replace with `"latest"` as WIP | Add `"latest"` alongside | Keep exact pin | Keep exact pin |
 | New revision created (exact older candidate as awaiting-review) | Replace with `"latest"` as WIP | Replace with `"latest"` as awaiting-review | Add `"latest"` alongside | Keep exact pin | Keep exact pin |
 | New revision created (exact older staged as reviewed) | Replace with candidate `"latest"` as WIP | Replace with staged `"latest"` as reviewed | Keep exact staged and add candidate `"latest"` | Keep exact pin | Keep exact pin |
-| New revision created (existing workflow selector is `"latest"`) | Apply reset/preserve workflow policy; selector stays dynamic | Apply reset/preserve workflow policy; selector stays dynamic | No duplicate; selector keeps following | No workflow change; selector keeps following | No workflow change; selector keeps following |
+| New revision created (existing workflow selector is `"latest"`) | Apply reset/preserve workflow policy; selector stays dynamic | Apply reset/preserve workflow policy; selector stays dynamic | Pin the previous revision in its current tier and add a new `"latest"` candidate | No workflow change; selector keeps following | No workflow change; selector keeps following |
 
 ---
 
