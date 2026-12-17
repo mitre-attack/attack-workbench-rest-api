@@ -12,6 +12,20 @@ const {
 const regexValidator = require('../lib/regex');
 
 class AttackObjectsRepository extends BaseRepository {
+  async retrieveLatestTwoModified(stixId) {
+    // Returns an array of up to two timestamps for one object, newest first.
+    try {
+      const revisions = await this.model.collection
+        .find({ 'stix.id': stixId }, { projection: { 'stix.modified': 1, _id: 0 } })
+        .sort({ 'stix.modified': -1 })
+        .limit(2)
+        .toArray();
+      return revisions.map((revision) => revision.stix.modified);
+    } catch (err) {
+      throw new DatabaseError(err);
+    }
+  }
+
   async retrieveLatestGraphObjects() {
     return this.model
       .aggregate([

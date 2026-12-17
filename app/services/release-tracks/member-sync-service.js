@@ -40,6 +40,7 @@ const snapshotService = require('./snapshot-service');
 const workflowGate = require('../../lib/release-tracks/workflow-gate');
 const revisionReference = require('../../lib/release-tracks/revision-reference');
 const logger = require('../../lib/logger');
+const attackObjectsRepo = require('../../repository/attack-objects-repository');
 const EventBus = require('../../lib/event-bus');
 const EventConstants = require('../../lib/event-constants');
 
@@ -269,12 +270,24 @@ async function processMemberSync(trackId, snapshot, event) {
     }
   }
 
-  // A dynamic selector already follows the newly-created revision. Queueing a
-  // second `latest` entry would create an indistinguishable cross-tier
-  // duplicate, so retain the existing workflow entry and move its backref.
-  if (mode === 'queue' && dynamicWorkflowEntry) {
-    await snapshotService.emitContentsChanged(trackId, snapshot);
-    return null;
+  // checks if an object version is pinned
+  const isPinned = (modified) =>
+    ['members', 'staged', 'candidates'].some((tier) =>
+      (snapshot[tier] || []).some(
+        (entry) =>
+          entry.object_ref === objectRef &&
+          revisionReference.sameModified(entry.object_modified, modified),
+      ),
+    );
+  let previousModified;
+  if (mode === 'queue') {
+    const [, previous] = await attackObjectsRepo.retrieveLatestTwoModified(objectRef);
+    if (dynamicWorkflowEntry && (!previous || isPinned(previous))) {
+      // refresh the backref
+      await snapshotService.emitContentsChanged(trackId, snapshot);
+      return null;
+    }
+    previousModified = previous;
   }
 
   // Workflow gate: the single decision point for the entry's tier and
@@ -353,6 +366,14 @@ async function processMemberSync(trackId, snapshot, event) {
   // Build updated tier arrays
   let newCandidates = [...(snapshot.candidates || [])];
   let newStaged = [...(snapshot.staged || [])];
+
+  if (mode === 'queue' && dynamicWorkflowEntry) {
+    // Pin the previous revision in its current lane with its existing workflow metadata.
+    const pinPreviousRevision = (entry) =>
+      entry === dynamicWorkflowEntry ? { ...entry, object_modified: previousModified } : entry;
+    newCandidates = newCandidates.map(pinPreviousRevision);
+    newStaged = newStaged.map(pinPreviousRevision);
+  }
 
   // Remove the previous entry when moving the pin
   if (mode === 'move-pin') {
