@@ -581,13 +581,15 @@ paths:
         Add one or more objects to the candidates tier.
         If modified is omitted or 'latest', persist a dynamic selector that
         follows the latest object revision until release. An explicit ISO
-        timestamp remains an exact pin. Dynamic selectors are preserved when
+        timestamp pins a revision. Include a positive edit_number with that
+        timestamp to select a specific edit; never combine it with latest.
+        Dynamic selectors are preserved when
         promoted to staged and resolved only when staged content is released
         into immutable members.
         If that same selector is already pinned in any tier, the add is idempotently skipped.
         Different revisions of the same object may occupy different tiers.
         If auto_promote is enabled and candidates meet the threshold, they are auto-promoted to staged.
-        Request body validated via Zod: { object_refs: Array<string | {id, modified}> }
+        Request body validated via Zod: { object_refs: Array<string | {id, modified?, edit_number?}> }
       tags:
         - 'Release Tracks'
       parameters:
@@ -601,6 +603,8 @@ paths:
           description: 'Candidates added successfully'
         '400':
           description: 'A requested exact or latest object revision does not exist'
+        '409':
+          description: 'Ambiguous revision or conflicting edit selection'
 
   /api/release-tracks/{id}/candidates/review:
     post:
@@ -633,7 +637,9 @@ paths:
         Manually promote specific candidates to the staged tier, bypassing auto-promotion logic.
         Applies conflict resolution policy only to different revisions of the same object.
         Exact revisions are retained in one tier, with members taking precedence.
-        Request body validated via Zod: { object_refs: string[] }
+        For ID-only board actions send expected_snapshot so a changed selection returns 409.
+        A numbered fixed selection requires this timestamp or an exact edit. To stage the edit displayed,
+        pass its displayed_edit reference instead. An exact selection must match a pinned candidate.
       tags:
         - 'Release Tracks'
       parameters:
@@ -642,6 +648,31 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [object_refs]
+              properties:
+                expected_snapshot:
+                  type: string
+                  format: date-time
+                  description: Modification timestamp of the displayed board. Checked under the release lock.
+                object_refs:
+                  type: array
+                  minItems: 1
+                  items:
+                    oneOf:
+                      - type: string
+                      - type: object
+                        additionalProperties: false
+                        required: [object_ref, object_modified, edit_number]
+                        properties:
+                          object_ref: {type: string}
+                          object_modified: {type: string, format: date-time}
+                          edit_number: {type: integer, minimum: 1}
       responses:
         '200':
           description: 'Candidates promoted successfully'

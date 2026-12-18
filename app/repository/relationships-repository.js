@@ -44,16 +44,10 @@ class RelationshipsRepository extends BaseRepository {
         );
       }
 
-      // Build the aggregation
-      const aggregation = [];
-      if (options.versions === 'latest') {
-        aggregation.push({ $sort: { 'stix.id': 1, 'stix.modified': -1 } });
-        aggregation.push({ $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } });
-        aggregation.push({ $replaceRoot: { newRoot: '$document' } });
-      }
-
-      // Add stages for sorting, query, and reference lookups
-      aggregation.push({ $sort: { 'stix.id': 1 } });
+      const aggregation = BaseRepository.libraryHeads(
+        options.versions === 'latest' ? 'latest' : 'all',
+      );
+      aggregation.push({ $sort: { 'stix.id': 1, 'stix.modified': -1 } });
       aggregation.push({ $match: query });
 
       if (options.lookupRefs) {
@@ -100,12 +94,7 @@ class RelationshipsRepository extends BaseRepository {
         query['stix.target_ref'] = { $in: options.objectRefs };
       }
 
-      const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
-        { $match: query },
-      ];
+      const aggregation = [...BaseRepository.libraryHeads(), { $match: query }];
 
       return await this.model.aggregate(aggregation).exec();
     } catch (err) {
@@ -144,9 +133,7 @@ class RelationshipsRepository extends BaseRepository {
       return await this.model
         .aggregate([
           { $match: { 'stix.id': { $in: candidateIds } } },
-          { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-          { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-          { $replaceRoot: { newRoot: '$document' } },
+          ...BaseRepository.libraryHeads(),
           { $match: currentQuery },
         ])
         .exec();
@@ -192,9 +179,30 @@ class RelationshipsRepository extends BaseRepository {
         const latest = await this.model
           .aggregate([
             { $match: { 'stix.id': { $in: batch } } },
-            { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
+            // Select the latest revision first, then its highest visible edit. A
+            // fully hidden revision must not resurrect an older relationship.
+            {
+              $addFields: {
+                _hiddenEdit: {
+                  $or: [
+                    { $eq: ['$workspace.deleted', true] },
+                    { $ne: [{ $ifNull: ['$workspace.deleted_at', null] }, null] },
+                  ],
+                },
+              },
+            },
+            {
+              $sort: {
+                'stix.id': 1,
+                'stix.modified': -1,
+                _hiddenEdit: 1,
+                'workspace.edit_number': -1,
+              },
+            },
             { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
             { $replaceRoot: { newRoot: '$document' } },
+            { $match: { _hiddenEdit: false } },
+            { $project: { _hiddenEdit: 0 } },
           ])
           .exec();
         results.push(...latest);
@@ -207,9 +215,7 @@ class RelationshipsRepository extends BaseRepository {
 
   async retrieveAllWithAttackURLInDescription() {
     const aggregation = [
-      { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-      { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-      { $replaceRoot: { newRoot: '$document' } },
+      ...BaseRepository.libraryHeads(),
       { $sort: { 'stix.id': 1 } },
       {
         $match: {
@@ -231,9 +237,7 @@ class RelationshipsRepository extends BaseRepository {
   async retrieveAllBySourceOrTarget(stixId) {
     try {
       const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         {
           $match: {
             $or: [{ 'stix.source_ref': stixId }, { 'stix.target_ref': stixId }],
@@ -271,7 +275,8 @@ class RelationshipsRepository extends BaseRepository {
     // Keep only compact selection fields through both grouping stages. In
     // particular, never join endpoint histories for the entire relationship set.
     const aggregation = [
-      { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
+      { $match: { 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null } },
+      { $sort: { 'stix.id': 1, 'stix.modified': -1, 'workspace.edit_number': -1 } },
       {
         $project: {
           'stix.id': 1,
@@ -322,7 +327,11 @@ class RelationshipsRepository extends BaseRepository {
           from: 'attackObjects',
           localField: `stix.${endpoint}_ref`,
           foreignField: 'stix.id',
-          pipeline: [{ $sort: { 'stix.modified': -1 } }, { $limit: 1 }],
+          pipeline: [
+            { $match: { 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null } },
+            { $sort: { 'stix.modified': -1, 'workspace.edit_number': -1 } },
+            { $limit: 1 },
+          ],
           as: `${endpoint}_objects`,
         },
       });

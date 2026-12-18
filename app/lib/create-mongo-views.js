@@ -18,10 +18,22 @@ async function createOrUpdateView(db, viewName, viewOn, pipeline) {
 // ---------------------------------------------------------------------------
 // Pipeline fragments
 // ---------------------------------------------------------------------------
-const SORT_DOCUMENTS = [{ $sort: { 'stix.id': 1, 'stix.modified': -1 } }];
+const numbered = require('../config/config').database.revisionStorage === 'numbered';
+const SORT_DOCUMENTS = [
+  {
+    $sort: {
+      'stix.id': 1,
+      'stix.modified': -1,
+      ...(numbered ? { 'workspace.edit_number': -1 } : {}),
+    },
+  },
+];
 
 const LATEST_DOCUMENTS = [
-  { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
+  ...(numbered
+    ? [{ $match: { 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null } }]
+    : []),
+  ...SORT_DOCUMENTS,
   { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
   { $replaceRoot: { newRoot: '$document' } },
 ];

@@ -168,6 +168,7 @@ exports.listTracks = async function listTracks(options) {
       const summary = await dynamicRepo.getLatestSnapshotTierSummary(track.track_id);
       return {
         ...track,
+        ...(track.type === 'standard' && { auto_promote: summary?.auto_promote }),
         scheduled_materialization: summary?.scheduled_materialization,
         summary: normalizeTierSummary(summary),
       };

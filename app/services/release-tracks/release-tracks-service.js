@@ -152,16 +152,29 @@ function selectorKey(entry) {
   return `${entry.object_ref}:${revisionReference.modifiedKey(entry.object_modified)}`;
 }
 
-function addObjectInfo(entry, resolvedModifiedBySelector, objectsByVersion, usersById) {
+function addObjectInfo(entry, resolvedModifiedBySelector, objectsByVersion, usersById, tierName) {
   const resolvedModified = resolvedModifiedBySelector.get(selectorKey(entry));
   const object = resolvedModified
-    ? objectsByVersion.get(versionKey(entry.object_ref, resolvedModified))
+    ? objectsByVersion.get(
+        `${versionKey(entry.object_ref, resolvedModified)}:${entry.edit_number ?? 'head'}`,
+      )
     : undefined;
   const entryWithObjectInfo = {
     ...entry,
   };
 
   if (object) {
+    if (
+      tierName === 'candidates' &&
+      object.workspace?.edit_number !== undefined &&
+      !revisionReference.isLatest(entry.object_modified)
+    ) {
+      entryWithObjectInfo.displayed_edit = {
+        object_ref: entry.object_ref,
+        object_modified: new Date(resolvedModified).toISOString(),
+        edit_number: object.workspace.edit_number,
+      };
+    }
     entryWithObjectInfo.attack_id = object.workspace?.attack_id;
     entryWithObjectInfo.name = object.stix?.name;
     entryWithObjectInfo.type = object.stix?.type;
@@ -203,9 +216,16 @@ async function addObjectInfoToSnapshot(snapshot) {
   const objects = await attackObjectsService.getBulkByIdAndModified([
     ...uniqueEntriesByVersion.values(),
   ]);
-  const objectsByVersion = new Map(
-    objects.map((object) => [versionKey(object.stix.id, object.stix.modified), object]),
-  );
+  const objectsByVersion = new Map();
+  for (const object of objects) {
+    if (object.workspace?.deleted || object.workspace?.deleted_at) continue;
+    const key = versionKey(object.stix.id, object.stix.modified);
+    const number = object.workspace?.edit_number;
+    if (number !== undefined) objectsByVersion.set(`${key}:${number}`, object);
+    const head = objectsByVersion.get(`${key}:head`);
+    if (!head || (number ?? 0) > (head.workspace?.edit_number ?? 0))
+      objectsByVersion.set(`${key}:head`, object);
+  }
   const userIds = [...new Set(tierEntries.map(getTierUserId).filter(Boolean))];
   const usersById = await getUsersById(userIds);
 
@@ -213,7 +233,7 @@ async function addObjectInfoToSnapshot(snapshot) {
   for (const tierName of TIER_NAMES) {
     if (snapshot[tierName]) {
       snapshotWithObjectInfo[tierName] = snapshot[tierName].map((entry) =>
-        addObjectInfo(entry, resolvedModifiedBySelector, objectsByVersion, usersById),
+        addObjectInfo(entry, resolvedModifiedBySelector, objectsByVersion, usersById, tierName),
       );
     }
   }
@@ -240,10 +260,16 @@ async function formatWorkbenchSnapshot(snapshot, options) {
   const include = options?.include;
   const selectedTiers =
     !include || include === 'all' ? TIER_NAMES : [...new Set(['members', include])];
-  await primaryRevisionService.assertStoredEntries(
-    selectedTiers.flatMap((tierName) => snapshot[tierName] || []),
-  );
   const enriched = await addObjectInfoToSnapshot(snapshot);
+  // An unpinned candidate card displays a revision head. Validate the same
+  // document it displays; never reinterpret a member or staged release pin.
+  await primaryRevisionService.assertStoredEntries(
+    selectedTiers.flatMap((tierName) =>
+      (enriched[tierName] || []).map((entry) =>
+        tierName === 'candidates' && entry.displayed_edit ? entry.displayed_edit : entry,
+      ),
+    ),
+  );
   const [attributed] = await addCreationActors([enriched]);
   // Registry-derived, read-only metadata used alongside snapshot content.
   const metadata = await snapshotService.getTrackMetadata(snapshot.id);
@@ -496,8 +522,13 @@ exports.reviewCandidates = function reviewCandidates(trackId, reviewData, userId
   return standardTrackService.reviewCandidates(trackId, reviewData, userId);
 };
 
-exports.promoteCandidates = function promoteCandidates(trackId, objectRefs, userId) {
-  return standardTrackService.promoteCandidates(trackId, objectRefs, userId);
+exports.promoteCandidates = function promoteCandidates(
+  trackId,
+  objectRefs,
+  userId,
+  expectedSnapshot,
+) {
+  return standardTrackService.promoteCandidates(trackId, objectRefs, userId, expectedSnapshot);
 };
 
 exports.updateCandidateVersion = function updateCandidateVersion(trackId, objectRef, data, userId) {

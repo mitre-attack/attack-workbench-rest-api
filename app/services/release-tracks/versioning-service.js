@@ -1,6 +1,7 @@
 'use strict';
 const CreationCause = require('../../lib/release-tracks/snapshot-creation-causes');
 const creationActor = require('../../lib/release-tracks/snapshot-creation-actor');
+const graphWriteLock = require('../../lib/graph-write-lock');
 
 // Plans and commits immutable releases from release-track snapshots. Planning
 // is side-effect free; persistence, reconciliation, and events occur only in
@@ -129,9 +130,10 @@ function planMembership(sourceSnapshot) {
   let blockingError;
 
   if (staged.length > 0) {
-    const incoming = staged.map(({ object_ref, object_modified }) => ({
+    const incoming = staged.map(({ object_ref, object_modified, edit_number }) => ({
       object_ref,
       object_modified,
+      ...(edit_number === undefined ? {} : { edit_number }),
     }));
     const policy = snapshot.config?.promotion_conflicts?.staged_to_members || 'abort';
 
@@ -555,35 +557,37 @@ exports.planReleaseByModified = async function planReleaseByModified(
 async function releaseLocked(trackId, loadPlan, options) {
   if (options.squash_drafts) draftCleanupService.assertAdmin(options.actor);
   return withReleaseLock(trackId, async (lease) => {
-    const plan = await loadPlan();
-    if (plan.blockingError) throw plan.blockingError;
-    const reviewWarnings = await require('./reviewed-state-service').ensureReviewed(
-      plan.plannedSnapshot.members || [],
-    );
-    const intent = options.squash_drafts
-      ? await draftCleanupService.beginSquash(plan, options, lease)
-      : null;
-    if (intent) plan.releaseEventId = intent.event_id;
-    let released;
-    try {
-      released = await commitPlan(plan, lease);
-    } catch (error) {
-      if (intent) throw await draftCleanupService.failRelease(intent, error);
-      throw error;
-    }
-    if (reviewWarnings.length) released.warnings = reviewWarnings;
-    if (!intent) return released;
-    intent.cleanup = {
-      kind: 'squash',
-      eligible_count: intent.request.eligible_count,
-      deleted_count: 0,
-      protected_count: 0,
-      cursor: null,
-      pending_batch: [],
-      release_committed: true,
-      publication_complete: true,
-    };
-    return { ...released, draft_cleanup: await draftCleanupService.runCleanup(intent, lease) };
+    return graphWriteLock.run(async () => {
+      const plan = await loadPlan();
+      if (plan.blockingError) throw plan.blockingError;
+      const reviewWarnings = await require('./reviewed-state-service').ensureReviewed(
+        plan.plannedSnapshot.members || [],
+      );
+      const intent = options.squash_drafts
+        ? await draftCleanupService.beginSquash(plan, options, lease)
+        : null;
+      if (intent) plan.releaseEventId = intent.event_id;
+      let released;
+      try {
+        released = await commitPlan(plan, lease);
+      } catch (error) {
+        if (intent) throw await draftCleanupService.failRelease(intent, error);
+        throw error;
+      }
+      if (reviewWarnings.length) released.warnings = reviewWarnings;
+      if (!intent) return released;
+      intent.cleanup = {
+        kind: 'squash',
+        eligible_count: intent.request.eligible_count,
+        deleted_count: 0,
+        protected_count: 0,
+        cursor: null,
+        pending_batch: [],
+        release_committed: true,
+        publication_complete: true,
+      };
+      return { ...released, draft_cleanup: await draftCleanupService.runCleanup(intent, lease) };
+    });
   });
 }
 

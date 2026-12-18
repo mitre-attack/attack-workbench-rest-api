@@ -27,6 +27,7 @@ const memberEntryDefinition = {
     validate: validateStixId,
   },
   object_modified: { type: Date, required: true },
+  edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
 };
 const memberEntrySchema = new mongoose.Schema(memberEntryDefinition, { _id: false });
 
@@ -52,6 +53,7 @@ const stagedEntryDefinition = {
     validate: validateStixId,
   },
   object_modified: workflowRevisionDefinition,
+  edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
   object_status: {
     type: String,
     enum: ['modified-in-place', 'work-in-progress', 'awaiting-review', 'reviewed'],
@@ -69,6 +71,7 @@ const candidateEntryDefinition = {
     validate: validateStixId,
   },
   object_modified: workflowRevisionDefinition,
+  edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
   object_status: {
     type: String,
     enum: ['modified-in-place', 'work-in-progress', 'awaiting-review', 'reviewed'],
@@ -86,6 +89,7 @@ const quarantineEntryDefinition = {
     validate: validateStixId,
   },
   object_modified: { type: Date, required: true },
+  edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
   source_track_id: {
     type: String,
     required: true,

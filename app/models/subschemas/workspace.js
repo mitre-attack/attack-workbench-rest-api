@@ -61,6 +61,29 @@ const releaseTrackRefSchema = new mongoose.Schema(releaseTrackRef, { _id: false 
  * Workspace property definition for most object types
  */
 module.exports.common = {
+  edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
+  provenance: {
+    type: new mongoose.Schema(
+      {
+        operation_id: { type: String, required: true },
+        edited_by: { type: String, required: true },
+        edited_at: { type: Date, required: true },
+        parent: {
+          type: new mongoose.Schema(
+            {
+              object_ref: { type: String, required: true },
+              object_modified: { type: String, required: true },
+              edit_number: { type: Number, min: 1, validate: Number.isSafeInteger, required: true },
+            },
+            { _id: false },
+          ),
+          default: undefined,
+        },
+      },
+      { _id: false },
+    ),
+    default: undefined,
+  },
   workflow: {
     state: {
       type: String,

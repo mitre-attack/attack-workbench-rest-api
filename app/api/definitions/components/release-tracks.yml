@@ -921,6 +921,9 @@ components:
             hyphens) accepted wherever the track ID is, on every /api/release-tracks/{id}... path.
             Unique across tracks; absent when unset.
           example: 'enterprise-attack'
+        auto_promote:
+          type: boolean
+          description: Whether the latest standard track snapshot uses automatic promotion.
         latest_snapshot_modified:
           type: string
           format: date-time
@@ -1013,9 +1016,16 @@ components:
           format: date-time
         tagged_by:
           type: string
+        auto_promote:
+          type: boolean
+          description: Automatic promotion policy recorded on this tagged standard snapshot, when available.
         object_modified:
           type: string
           format: date-time
+        edit_number:
+          type: integer
+          minimum: 1
+          description: Exact edit pinned by this snapshot member. Omitted for revision-only pins.
 
     draft-retention:
       type: object

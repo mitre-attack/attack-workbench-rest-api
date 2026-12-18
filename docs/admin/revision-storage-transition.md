@@ -1,0 +1,16 @@
+# Offline revision storage rehearsal
+
+Use only an isolated, disposable copy. This is not a rolling migration. Keep serving installations on `legacy` until the migration and all clients have been reviewed. Ordinary startup does not run the transition.
+
+1. Finish outstanding legacy migrations. Stop all API processes, schedulers, importers and other writers. Restrict database access to one operator. The journal is a startup guard, not a distributed maintenance lock.
+2. Take a backup, restore it into an empty disposable namespace, and verify content and indexes. Save representative tagged STIX 2.0 and 2.1 exports, member lists and manifest entries for comparison. Verify the target host and database independently.
+3. Inject `DATABASE_URL` with an explicit database through a secure environment and set `AUDIT_DATABASE` to the exact database name. Run `node scripts/transitionRevisionStorage.js preview`. This scans the database without writing. Inspect the counts and preserved historical exceptions. Investigate every blocker. Do not remove pins or fabricate missing history to make the check pass.
+4. On the offline disposable copy only, set `OFFLINE_BACKUP_VERIFIED` to the database name after the checks above. Run `node scripts/transitionRevisionStorage.js apply <apply-token>` with the token from that preview. This is an operator acknowledgement, not an automated backup check. Never run two commands concurrently.
+5. If interrupted, keep writers stopped. Preview again and check the digest and journal state. Resume the same direction using the matching token. A changed image or an unexplained index layout requires investigation, not a forced retry. Check both full unique triple indexes, sample hidden and visible originals, historical members and exports before allowing any writes. Unversioned marking definitions are not numbered. The script assigns no parent, creator or review evidence.
+6. Before admitting writes, `node scripts/transitionRevisionStorage.js rollback <rollback-token>` restores both legacy uniqueness guards before dropping the edit guards. It removes only migration-owned numbering from the verified original image. Compare original index options and export bytes again before restarting legacy mode.
+
+Apply and rollback contend for one non-expiring owner record (`revisionStorageTransitions`, `_id: numbered-v1-owner`). While it exists both server modes refuse startup. A killed process can leave the record behind. Keep the database offline and have the database operator verify that the process and any index builds have stopped, preserve the journal and backup, and clear only the abandoned owner record by its exact token before resuming. Never assume that a slow migration has stopped based on elapsed time. If ownership cannot be established, use a fresh isolated restore.
+
+After writes, do not downgrade. Recover a verified numbered backup with numbered mode. Restoring an older backup loses later changes. An additional edit, even if hidden, makes the old pair index impossible. Never delete siblings to make it fit.
+
+Preview requires the release registry and manifest collections. Its dependency checks do not validate all release semantics, prove backup completeness or repair absent historical endpoint metadata. Keep any deployment decision separate from the rehearsal.

@@ -77,11 +77,19 @@ components:
   parameters:
     dryRun:
       $ref: 'components/query-parameters.yml#/components/parameters/dryRun'
+    idempotencyKey:
+      $ref: 'components/authoring.yml#/components/parameters/idempotencyKey'
 
 paths:
   # ATT&CK Objects
   /api/attack-objects:
     $ref: 'paths/attack-objects-paths.yml#/paths/~1api~1attack-objects'
+
+  /api/attack-objects/{stixId}/modified/{modified}/edits:
+    $ref: 'paths/attack-objects-paths.yml#/paths/~1api~1attack-objects~1{stixId}~1modified~1{modified}~1edits'
+
+  /api/attack-objects/{stixId}/modified/{modified}/edits/{editNumber}:
+    $ref: 'paths/attack-objects-paths.yml#/paths/~1api~1attack-objects~1{stixId}~1modified~1{modified}~1edits~1{editNumber}'
 
   /api/attack-objects/{stixId}/deprecation-check:
     $ref: 'paths/attack-objects-paths.yml#/paths/~1api~1attack-objects~1{stixId}~1deprecation-check'

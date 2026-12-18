@@ -26,6 +26,7 @@ const relationshipProperties = {
 const exactObjectRevision = {
   object_ref: { type: String, required: true },
   object_modified: { type: Date, required: true },
+  edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
 };
 const exactObjectRevisionSchema = new mongoose.Schema(exactObjectRevision, {
   _id: false,
@@ -50,7 +51,10 @@ const relationshipDefinition = {
 // Create the schema
 const relationshipSchema = new mongoose.Schema(relationshipDefinition);
 
-relationshipSchema.index({ 'stix.id': 1, 'stix.modified': -1 }, { unique: true });
+// Numbered uniqueness is installed offline and verified before server startup.
+if (require('../config/config').database.revisionStorage === 'legacy') {
+  relationshipSchema.index({ 'stix.id': 1, 'stix.modified': -1 }, { unique: true });
+}
 
 // Multikey index supporting reverse lookups from release tracks
 // (release-track backref reconciliation queries by workspace.release_tracks.id)

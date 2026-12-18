@@ -7,7 +7,11 @@
 
 const types = require('../../lib/types');
 const revisionReference = require('../../lib/release-tracks/revision-reference');
-const { InvalidObjectRevisionError, ReleaseContentIntegrityError } = require('../../exceptions');
+const {
+  InvalidObjectRevisionError,
+  ReleaseContentIntegrityError,
+  ReleaseConflictError,
+} = require('../../exceptions');
 
 let repositoryMap;
 
@@ -48,6 +52,7 @@ function serializeReference(entry) {
   const modified = new Date(entry.object_modified);
   return {
     object_ref: entry.object_ref,
+    ...(entry.edit_number === undefined ? {} : { edit_number: entry.edit_number }),
     object_modified: Number.isNaN(modified.getTime())
       ? String(entry.object_modified)
       : modified.toISOString(),
@@ -55,11 +60,18 @@ function serializeReference(entry) {
 }
 
 function uniqueEntries(entries) {
-  const seen = new Set();
+  const seen = new Map();
   return entries.filter((entry) => {
     const key = revisionKey(entry);
-    if (seen.has(key)) return false;
-    seen.add(key);
+    if (seen.has(key)) {
+      if (seen.get(key) !== entry.edit_number)
+        throw new ReleaseConflictError(
+          'Conflicting edit selections for the same revision',
+          serializeReference(entry),
+        );
+      return false;
+    }
+    seen.set(key, entry.edit_number);
     return true;
   });
 }
@@ -94,15 +106,27 @@ async function hydrateEntries(entries) {
         return;
       }
 
+      const requested = new Map(refs.map((ref) => [revisionKey(ref), ref.edit_number]));
       const documents = await repository.findManyByIdAndModified(refs);
       for (const document of documents) {
-        documentsByRevision.set(
-          revisionKey({
-            object_ref: document.stix.id,
-            object_modified: document.stix.modified,
-          }),
-          document,
-        );
+        // Pair-only selectors are not proof that anyone reviewed a particular edit.
+        // Never let MongoDB result order decide which content is validated or sealed.
+        const ref = { object_ref: document.stix.id, object_modified: document.stix.modified };
+        const selected = requested.get(revisionKey(ref));
+        if (
+          selected !== undefined &&
+          (document.workspace?.edit_number !== selected ||
+            document.workspace?.deleted ||
+            document.workspace?.deleted_at)
+        )
+          continue;
+        if (documentsByRevision.has(revisionKey(ref))) {
+          throw new ReleaseConflictError(
+            'Revision has multiple edits; an exact edit selection is required',
+            serializeReference(ref),
+          );
+        }
+        documentsByRevision.set(revisionKey(ref), document);
       }
     }),
   );

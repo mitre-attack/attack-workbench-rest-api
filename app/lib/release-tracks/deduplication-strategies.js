@@ -1,5 +1,7 @@
 'use strict';
 
+const { ReleaseConflictError } = require('../../exceptions');
+
 // =============================================================================
 // Deduplication Strategies
 //
@@ -185,8 +187,7 @@ function _resolveByHigherPriority(objectRef, entries, members, contributions, co
 function _resolveByQuarantine(objectRef, entries, quarantined, conflictsResolved) {
   for (const entry of entries) {
     quarantined.push({
-      object_ref: entry.object_ref,
-      object_modified: entry.object_modified,
+      ..._stripSourceMeta(entry),
       source_track_id: entry._source_track_id,
       source_track_name: entry._source_track_name,
       source_snapshot_version: entry._source_snapshot_version,
@@ -213,6 +214,7 @@ function _stripSourceMeta(entry) {
   return {
     object_ref: entry.object_ref,
     object_modified: entry.object_modified,
+    ...(entry.edit_number != null && { edit_number: entry.edit_number }),
   };
 }
 
@@ -227,6 +229,13 @@ function _collapseExactRevisions(entries, strategy) {
   for (const entry of entries) {
     const revisionKey = new Date(entry.object_modified).getTime();
     const current = revisions.get(revisionKey);
+    // Revision-level policies cannot choose between two edits of one revision.
+    if (current && current.edit_number !== entry.edit_number) {
+      throw new ReleaseConflictError('Virtual components disagree on the edit of a revision', {
+        object_ref: entry.object_ref,
+        object_modified: entry.object_modified,
+      });
+    }
     if (!current || _preferSource(entry, current, strategy)) {
       revisions.set(revisionKey, entry);
     }

@@ -26,12 +26,14 @@ const {
   MemberPinnedRevisionError,
   SnapshotGraphPinnedRevisionError,
   ImmutableStixRevisionError,
+  ReleaseConflictError,
 } = require('../../exceptions');
 const { getSchema } = require('../../lib/validation-schemas');
 const { deepFreezeStix } = require('../../lib/import-safety');
 const ServiceWithHooks = require('./hooks.service');
 const WorkflowResult = require('../../lib/workflow-result');
 
+const numberedAuthoring = require('../stix/numbered-authoring');
 const graphWriteLock = require('../../lib/graph-write-lock');
 const lifecycle = require('../stix/lifecycle-service');
 const EventBus = require('../../lib/event-bus');
@@ -240,7 +242,7 @@ class BaseService extends ServiceWithHooks {
     }
 
     if (options.versions === 'all') {
-      const documents = await this.repository.retrieveAllById(stixId);
+      const documents = await this.repository.retrieveVisibleRevisionHeadsLean(stixId);
 
       try {
         await this.addCreatedByAndModifiedByIdentitiesToAll(documents);
@@ -252,7 +254,7 @@ class BaseService extends ServiceWithHooks {
       }
       return documents;
     } else if (options.versions === 'latest') {
-      const document = await this.repository.retrieveLatestByStixIdLean(stixId);
+      const [document] = await this.repository.retrieveVisibleRevisionHeadsLean(stixId, true);
 
       if (document) {
         try {
@@ -282,20 +284,54 @@ class BaseService extends ServiceWithHooks {
     }
 
     const document = await this.repository.retrieveOneByVersion(stixId, modified);
+    return this._withReadIdentities(document);
+  }
 
-    if (!document) {
-      return null;
-    } else {
-      try {
-        await this.addCreatedByAndModifiedByIdentities(document);
-      } catch (err) {
-        throw new IdentityServiceError({
-          details: err.message,
-          cause: err,
-        });
-      }
-      return document;
+  // Numbered reads are explicit. Never retry a miss through the legacy pair selector.
+  async retrieveExactEdit(reference, includeProtection = false) {
+    const doc = await this._withReadIdentities(
+      await this.repository.retrieveExactEditLean(reference),
+    );
+    if (!doc || !includeProtection) return doc;
+    const pins = await this.repository.retrieveMemberPinnedVersionsLean(
+      reference.object_ref,
+      reference.object_modified,
+    );
+    try {
+      await BaseService.assertNotMemberPinned(
+        {
+          stix: doc.stix,
+          workspace: { release_tracks: pins.flatMap((p) => p.workspace.release_tracks) },
+        },
+        'edited',
+      );
+      await BaseService.assertNotGraphPinned(doc, 'edited');
+      doc.revision_protected = false;
+    } catch (error) {
+      if (
+        !(
+          error instanceof MemberPinnedRevisionError ||
+          error instanceof SnapshotGraphPinnedRevisionError
+        )
+      )
+        throw error;
+      doc.revision_protected = true;
     }
+    return doc;
+  }
+
+  async retrieveRevisionHead(reference) {
+    return this._withReadIdentities(await this.repository.retrieveRevisionHeadLean(reference));
+  }
+
+  async _withReadIdentities(document) {
+    if (!document) return null;
+    try {
+      await this.addCreatedByAndModifiedByIdentities(document);
+    } catch (err) {
+      throw new IdentityServiceError({ details: err.message, cause: err });
+    }
+    return document;
   }
 
   /**
@@ -398,6 +434,9 @@ class BaseService extends ServiceWithHooks {
     // Strip workspace.relationship_endpoints — relationship services resolve
     // these exact endpoint pins from authoritative object revisions.
     if (data.workspace) {
+      delete data.workspace.edit_number;
+      delete data.workspace.provenance;
+      delete data.workspace.legacy_revision;
       delete data.workspace.validation;
       delete data.workspace.release_tracks;
       delete data.workspace.relationship_endpoints;
@@ -545,10 +584,12 @@ class BaseService extends ServiceWithHooks {
     if (options.import) {
       return this._createFromImport(data, options);
     }
+    const attempt = await numberedAuthoring.begin(this, data, options);
+    if (attempt?.replay) return attempt.replay;
 
     // Determine if this is a new object or a new version of an existing object
-    let existingVersion = null;
-    if (data.stix?.id) {
+    let existingVersion = attempt?.head ?? null;
+    if (!existingVersion && data.stix?.id) {
       existingVersion = await this.repository.retrieveLatestByStixIdLean(data.stix.id);
       if (existingVersion) {
         logger.debug(
@@ -720,10 +761,16 @@ class BaseService extends ServiceWithHooks {
     // ──────────────────────────────────────────────
     // 6. PERSIST (skip if dry-run)
     // ──────────────────────────────────────────────
+    if (attempt) numberedAuthoring.stamp(data, attempt);
+    else if (config.database.revisionStorage === 'numbered') {
+      data.workspace ??= {};
+      data.workspace.edit_number = 1;
+    }
     if (options.dryRun) {
       return { ...data, warnings };
     }
 
+    if (attempt) return numberedAuthoring.persist(this, attempt, data, options, warnings);
     const createdDocument = await this.repository.save(data);
     await this.afterCreate(createdDocument, options);
     await this.emitCreatedEvent(createdDocument, options);
@@ -853,6 +900,7 @@ class BaseService extends ServiceWithHooks {
     const backrefs = await this.repository.retrieveBackrefsByVersionLean(
       result.stix.id,
       result.stix.modified,
+      result.workspace?.edit_number,
     );
     if (backrefs) {
       result.workspace = result.workspace || {};
@@ -942,9 +990,16 @@ class BaseService extends ServiceWithHooks {
     // Strip workspace.release_tracks — server-controlled (see
     // stripServerControlledFields); imported objects must not claim membership.
     if (data.workspace) {
+      delete data.workspace.edit_number;
+      delete data.workspace.provenance;
+      delete data.workspace.legacy_revision;
       delete data.workspace.validation;
       delete data.workspace.release_tracks;
       delete data.workspace.relationship_endpoints;
+    }
+    if (config.database.revisionStorage === 'numbered' && data.stix?.modified) {
+      data.workspace ??= {};
+      data.workspace.edit_number = 1;
     }
 
     // Extract ATT&CK ID from external_references and propagate to workspace.attack_id
@@ -1052,10 +1107,16 @@ class BaseService extends ServiceWithHooks {
       });
     }
 
+    const attempt = await numberedAuthoring.begin(this, data, options, {
+      id: stixId,
+      modified: stixModified,
+    });
+    if (attempt?.replay) return attempt.replay;
     const document = await this.repository.retrieveOneByVersion(stixId, stixModified);
     if (!document) {
       return null;
     }
+    if (attempt && document.stix.type !== data.stix.type) throw new InvalidTypeError();
 
     // ──────────────────────────────────────────────
     // 2. COMPOSE OBJECT
@@ -1113,6 +1174,10 @@ class BaseService extends ServiceWithHooks {
         data.stix.external_references.unshift(matrixRef);
       }
     }
+    // A relationship may have no references. ADM permits omission, not [].
+    if (attempt && data.stix.external_references.length === 0) {
+      delete data.stix.external_references;
+    }
 
     // ──────────────────────────────────────────────
     // 3. SET SERVER-CONTROLLED FIELDS
@@ -1123,15 +1188,22 @@ class BaseService extends ServiceWithHooks {
     // ──────────────────────────────────────────────
     // 4. LIFECYCLE HOOKS
     // ──────────────────────────────────────────────
+    if (attempt) {
+      data.workspace ??= {};
+      data.stix.created = new Date(document.stix.created).toISOString();
+      if (document.stix.created_by_ref !== undefined)
+        data.stix.created_by_ref = document.stix.created_by_ref;
+      data.workspace.workflow =
+        document.workspace.workflow?.toObject?.() ?? document.workspace.workflow;
+      await lifecycle.assertAuthoring(data, attempt.head);
+    }
     await this.beforeUpdate(stixId, stixModified, data, document, options);
 
-    // A STIX revision is identified by (stix.id, stix.modified). Mutating its
-    // exportable payload in place makes every persisted reference to that
-    // revision ambiguous. PUT therefore remains available only for workspace
-    // metadata; STIX corrections must be posted as a new revision.
+    // Only legacy PUT compares the entire payload for in-place immutability.
+    // Numbered PUT inserts a distinct document after the same validation hooks.
     const persistedStix = JSON.parse(JSON.stringify(document.stix));
     const proposedStix = JSON.parse(JSON.stringify(data.stix));
-    if (!_.isEqual(persistedStix, proposedStix)) {
+    if (!attempt && !_.isEqual(persistedStix, proposedStix)) {
       throw new ImmutableStixRevisionError({
         stix_id: document.stix.id,
         stix_modified: new Date(document.stix.modified).toISOString(),
@@ -1156,7 +1228,12 @@ class BaseService extends ServiceWithHooks {
     // ──────────────────────────────────────────────
     // 6. PERSIST (skip if dry-run)
     // ──────────────────────────────────────────────
+    if (attempt) numberedAuthoring.stamp(data, attempt);
     if (options.dryRun) return { ...data, warnings };
+
+    if (attempt) {
+      return numberedAuthoring.persist(this, attempt, data, options, warnings, document);
+    }
 
     const newDocument = await this.repository.updateAndSave(document, data);
 
@@ -1221,6 +1298,7 @@ class BaseService extends ServiceWithHooks {
       throw new MissingParameterError('modified');
     }
 
+    BaseService.assertLegacyDeletion();
     await this.beforeDeleteVersionById(stixId, stixModified);
 
     // Members-pinned revisions are released content — they must never be
@@ -1380,6 +1458,10 @@ class BaseService extends ServiceWithHooks {
     const refreshedA = await this.repository.retrieveLatestByStixId(stixId);
     revokedData.workspace = refreshedA.toObject().workspace;
     delete revokedData.workspace?.release_tracks;
+    if (config.database.revisionStorage === 'numbered') {
+      revokedData.workspace.edit_number = 1;
+      delete revokedData.workspace.provenance;
+    }
     if (options.userAccountId) {
       revokedData.workspace.workflow = revokedData.workspace.workflow || {};
       revokedData.workspace.workflow.created_by_user_account = options.userAccountId;
@@ -1397,6 +1479,14 @@ class BaseService extends ServiceWithHooks {
     return result.toJSON();
   }
 
+  // Hard deletion can remove a different sibling than the one checked. C3
+  // supplies the explicit, protection-aware soft-delete operation.
+  static assertLegacyDeletion() {
+    if (config.database.revisionStorage === 'numbered') {
+      throw new ReleaseConflictError('Legacy deletion is unavailable for numbered storage');
+    }
+  }
+
   // TODO rename to deleteManyByStixId
   async deleteById(stixId) {
     if (!graphWriteLock.isHeld()) {
@@ -1405,6 +1495,7 @@ class BaseService extends ServiceWithHooks {
     if (!stixId) {
       throw new MissingParameterError('stixId');
     }
+    BaseService.assertLegacyDeletion();
     await this.beforeDeleteById(stixId);
 
     // Deleting all versions must not destroy a members-pinned revision

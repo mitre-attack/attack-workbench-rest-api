@@ -1,4 +1,77 @@
 paths:
+  /api/attack-objects/{stixId}/modified/{modified}/edits:
+    get:
+      summary: Inspect visible edits of one exact revision, newest first
+      operationId: attack-object-revision-edits
+      tags: ['ATT&CK Objects']
+      parameters:
+        - { name: stixId, in: path, required: true, schema: { type: string } }
+        - { name: modified, in: path, required: true, schema: { type: string, format: date-time } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: requireUnique, in: query, description: Resolve a revision-only pin only if exactly one stored document exists and is visible., schema: { type: boolean } }
+      responses:
+        '200':
+          description: Visible documents and the next offset, or null at end.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { type: object } }
+                  next_offset: { type: integer, nullable: true }
+        '400': { description: Invalid revision or page. }
+        '401': { description: Object read permission required. }
+        '404': { description: No unique visible match for a revision-only pin. }
+
+  /api/attack-objects/{stixId}/modified/{modified}/edits/{editNumber}:
+    get:
+      summary: Read one visible numbered edit of an object or relationship
+      operationId: attack-object-get-exact-edit
+      tags: ['ATT&CK Objects']
+      description: Requires the normal object read permission. Does not substitute another edit or infer edit 1 for unnumbered data.
+      parameters:
+        - name: stixId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: modified
+          in: path
+          required: true
+          description: Exact UTC STIX modification timestamp representable as a MongoDB Date.
+          schema: { type: string, format: date-time }
+        - name: editNumber
+          in: path
+          required: true
+          description: Positive safe integer in canonical decimal notation.
+          schema: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 16 }
+        - name: includeProtection
+          in: query
+          description: Include revision-wide release protection as of this read, not permission to edit.
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: The selected Workbench object, including its edit number.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stix, workspace]
+                properties:
+                  stix: { type: object }
+                  revision_protected: { type: boolean }
+                  workspace:
+                    type: object
+                    required: [edit_number]
+                    properties:
+                      edit_number: { type: integer, minimum: 1 }
+        '400':
+          description: Invalid exact reference.
+        '401':
+          description: Not authenticated or not authorized for object reads.
+        '404':
+          description: No visible numbered edit matches this reference.
+
   /api/attack-objects/{stixId}/deprecation-check:
     get:
       summary: Check current relationship blockers before deprecation

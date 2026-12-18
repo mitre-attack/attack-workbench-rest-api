@@ -113,13 +113,16 @@ paths:
         - 'Data Components'
       parameters:
         - $ref: '../components/query-parameters.yml#/components/parameters/dryRun'
+        - $ref: '../components/authoring.yml#/components/parameters/idempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               # type: object
-              $ref: '../components/data-components.yml#/components/schemas/data-component' # TODO delete after ADM integration complete
+              allOf:
+                - $ref: '../components/data-components.yml#/components/schemas/data-component'
+                - $ref: '../components/authoring.yml#/components/schemas/authoringEnvelope'
       responses:
         '201':
           description: 'The data component has been successfully created.'
@@ -280,7 +283,9 @@ paths:
       summary: 'Update a data component'
       operationId: 'data-component-update'
       description: |
-        This endpoint updates non-exported workspace metadata for one persisted STIX revision, identified by its STIX id and modified date. STIX content is immutable; create corrections as new POST revisions.
+        Legacy storage updates workspace metadata only; use POST for STIX corrections.
+        Numbered storage appends an edit to the selected unprotected revision. Supply change.source
+        matching the path and current visible edit, change.reason and an Idempotency-Key.
       tags:
         - 'Data Components'
       parameters:
@@ -297,13 +302,16 @@ paths:
           schema:
             type: string
         - $ref: '../components/query-parameters.yml#/components/parameters/dryRun'
+        - $ref: '../components/authoring.yml#/components/parameters/idempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               # type: object
-              $ref: '../components/data-components.yml#/components/schemas/data-component' # TODO delete after ADM integration complete
+              allOf:
+                - $ref: '../components/data-components.yml#/components/schemas/data-component'
+                - $ref: '../components/authoring.yml#/components/schemas/authoringEnvelope'
       responses:
         '200':
           description: 'The data component was updated.'

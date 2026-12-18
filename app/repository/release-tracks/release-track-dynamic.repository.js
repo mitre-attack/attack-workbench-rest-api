@@ -63,6 +63,7 @@ class ReleaseTrackDynamicRepository {
           $project: {
             _id: 0,
             scheduled_materialization: 1,
+            auto_promote: '$config.auto_promote',
             members_count: { $size: { $ifNull: ['$members', []] } },
             staged_count: { $size: { $ifNull: ['$staged', []] } },
             candidates_count: { $size: { $ifNull: ['$candidates', []] } },
@@ -194,6 +195,7 @@ class ReleaseTrackDynamicRepository {
           name: 1,
           modified: 1,
           version: 1,
+          'config.auto_promote': 1,
           members: { $elemMatch: { object_ref: objectRef } },
         },
       )

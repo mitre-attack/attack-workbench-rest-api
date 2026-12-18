@@ -112,15 +112,15 @@ async function _promoteToStaged(trackId, snapshot, qualifyingCandidates, userId)
   const existingCandidates = snapshot.candidates || [];
   const existingStaged = snapshot.staged || [];
 
-  // Build a set of qualifying object_refs for efficient lookup
-  const qualifyingRefs = new Set(qualifyingCandidates.map((c) => c.object_ref));
+  // Only the entries that met the threshold, not every revision of the same object.
+  const qualifying = new Set(qualifyingCandidates);
 
   // Partition candidates into promoted vs remaining
   const toPromote = [];
   const remainingCandidates = [];
 
   for (const candidate of existingCandidates) {
-    if (qualifyingRefs.has(candidate.object_ref)) {
+    if (qualifying.has(candidate)) {
       toPromote.push(candidate);
     } else {
       remainingCandidates.push(candidate);
@@ -131,6 +131,7 @@ async function _promoteToStaged(trackId, snapshot, qualifyingCandidates, userId)
   const newStagedEntries = toPromote.map((c) => ({
     object_ref: c.object_ref,
     object_modified: c.object_modified,
+    ...(c.edit_number === undefined ? {} : { edit_number: c.edit_number }),
     object_status: c.object_status,
     object_staged_at: now,
     object_staged_by: c.object_added_by, // Preserve original author

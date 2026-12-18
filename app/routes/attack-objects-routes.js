@@ -24,4 +24,18 @@ router
     attackObjectsController.deprecationCheck,
   );
 
+router.get(
+  '/attack-objects/:stixId/modified/:modified/edits',
+  authn.authenticate,
+  authz.requireRole(authz.visitorOrHigher, authz.readOnlyService),
+  attackObjectsController.retrieveRevisionPage,
+);
+
+router.get(
+  '/attack-objects/:stixId/modified/:modified/edits/:editNumber',
+  authn.authenticate,
+  authz.requireRole(authz.visitorOrHigher, authz.readOnlyService),
+  attackObjectsController.retrieveExactEdit,
+);
+
 module.exports = router;

@@ -48,8 +48,9 @@ class BundleGraphResolver {
 
     this.attackObjectCache = new Map();
     for (const document of prefetchedDocuments) {
+      if (document.workspace?.deleted || document.workspace?.deleted_at) continue;
       this.attackObjectCache.set(
-        this.revisionKey(document.stix.id, document.stix.modified),
+        this.revisionKey(document.stix.id, document.stix.modified, document.workspace?.edit_number),
         _.cloneDeep(document),
       );
     }
@@ -58,13 +59,13 @@ class BundleGraphResolver {
     this.dependencies = new Map();
   }
 
-  revisionKey(objectRef, objectModified) {
-    return `${objectRef}::${new Date(objectModified).getTime()}`;
+  revisionKey(objectRef, objectModified, editNumber) {
+    return `${objectRef}::${new Date(objectModified).getTime()}::${editNumber ?? 'revision'}`;
   }
 
   documentKey(document) {
     return this.exactEndpoints
-      ? this.revisionKey(document.stix.id, document.stix.modified)
+      ? this.revisionKey(document.stix.id, document.stix.modified, document.workspace?.edit_number)
       : document.stix.id;
   }
 
@@ -75,7 +76,7 @@ class BundleGraphResolver {
     if (endpoint?.object_ref !== objectRef || !endpoint.object_modified) {
       return `${objectRef}::unpinned`;
     }
-    return this.revisionKey(endpoint.object_ref, endpoint.object_modified);
+    return this.revisionKey(endpoint.object_ref, endpoint.object_modified, endpoint.edit_number);
   }
 
   hasEndpoint(objectsMap, relationship, side) {
@@ -93,6 +94,9 @@ class BundleGraphResolver {
     sources.set(this.documentKey(sourceDocument), {
       object_ref: sourceDocument.stix.id,
       object_modified: sourceDocument.stix.modified,
+      ...(sourceDocument.workspace?.edit_number === undefined
+        ? {}
+        : { edit_number: sourceDocument.workspace.edit_number }),
     });
     this.dependencies.set(key, sources);
   }
@@ -222,12 +226,12 @@ class BundleGraphResolver {
     }
   }
 
-  async getAttackObjectRevision(objectRef, objectModified) {
+  async getAttackObjectRevision(objectRef, objectModified, editNumber) {
     if (!objectModified || !this.repositoryMap) {
       return this.getAttackObject(objectRef);
     }
 
-    const cacheKey = `${objectRef}::${new Date(objectModified).getTime()}`;
+    const cacheKey = this.revisionKey(objectRef, objectModified, editNumber);
     if (this.attackObjectCache.has(cacheKey)) {
       return this.attackObjectCache.get(cacheKey);
     }
@@ -237,14 +241,19 @@ class BundleGraphResolver {
       return null;
     }
 
-    const attackObject = (
-      await repository.findManyByIdAndModified([
-        {
-          object_ref: objectRef,
-          object_modified: objectModified,
-        },
-      ])
-    )[0];
+    const matches = await repository.findManyByIdAndModified([
+      { object_ref: objectRef, object_modified: objectModified, edit_number: editNumber },
+    ]);
+    const selected = matches.filter(({ workspace }) =>
+      editNumber === undefined
+        ? workspace?.edit_number === undefined ||
+          (workspace?.legacy_revision === true && workspace.edit_number === 1)
+        : workspace?.edit_number === editNumber,
+    );
+    const attackObject =
+      selected.length === 1 && !selected[0].workspace?.deleted && !selected[0].workspace?.deleted_at
+        ? selected[0]
+        : null;
     const requestLocalObject = attackObject ? _.cloneDeep(attackObject) : null;
     this.attackObjectCache.set(cacheKey, requestLocalObject);
     return requestLocalObject;
@@ -253,14 +262,20 @@ class BundleGraphResolver {
   async getRelationshipEndpoint(relationship, side) {
     const endpoint = relationship.workspace?.relationship_endpoints?.[side];
     const objectRef = relationship.stix[`${side}_ref`];
+    if (this.exactEndpoints && (endpoint?.object_ref !== objectRef || !endpoint.object_modified)) {
+      this.onMissingDependency?.({ object_ref: objectRef, dependency: 'relationship_endpoint' });
+      return null;
+    }
     const object = await this.getAttackObjectRevision(
       objectRef,
       endpoint?.object_ref === objectRef ? endpoint.object_modified : undefined,
+      endpoint?.edit_number,
     );
     if (!object && endpoint?.object_ref === objectRef && endpoint.object_modified) {
       this.onMissingDependency?.({
         object_ref: objectRef,
         object_modified: endpoint.object_modified,
+        ...(endpoint.edit_number === undefined ? {} : { edit_number: endpoint.edit_number }),
         dependency: 'relationship_endpoint',
       });
     }

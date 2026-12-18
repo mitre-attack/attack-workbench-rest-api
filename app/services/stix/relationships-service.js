@@ -76,10 +76,16 @@ class RelationshipsService extends BaseService {
       source: {
         object_ref: source.stix.id,
         object_modified: source.stix.modified,
+        ...(source.workspace?.edit_number === undefined
+          ? {}
+          : { edit_number: source.workspace.edit_number }),
       },
       target: {
         object_ref: target.stix.id,
         object_modified: target.stix.modified,
+        ...(target.workspace?.edit_number === undefined
+          ? {}
+          : { edit_number: target.workspace.edit_number }),
       },
     };
   }

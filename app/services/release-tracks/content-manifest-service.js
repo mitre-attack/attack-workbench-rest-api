@@ -84,13 +84,17 @@ function exactMemberMap(entries) {
 }
 
 function memberPin(member) {
-  return { object_ref: member.object_ref, object_modified: new Date(member.object_modified) };
+  return {
+    object_ref: member.object_ref,
+    object_modified: new Date(member.object_modified),
+    ...(member.edit_number === undefined ? {} : { edit_number: member.edit_number }),
+  };
 }
 
 function authoredPin(relationship, side) {
   const endpoint = relationship.workspace?.relationship_endpoints?.[side];
   if (!endpoint?.object_ref || !endpoint.object_modified) return null;
-  return { object_ref: endpoint.object_ref, object_modified: new Date(endpoint.object_modified) };
+  return memberPin(endpoint);
 }
 
 // =============================================================================
@@ -117,7 +121,14 @@ function authoredPin(relationship, side) {
  */
 async function resolveClosedGraph(memberEntries, options = {}) {
   const roots = await primaryRevisionService.assertStoredEntries(memberEntries || []);
-  const membersByObjectRef = exactMemberMap(roots.entries);
+  // Seal the resolved members, not a floating head or an assumed edit 1.
+  const membersByObjectRef = exactMemberMap(
+    roots.documents.map(({ stix, workspace }) => ({
+      object_ref: stix.id,
+      object_modified: stix.modified,
+      edit_number: workspace?.edit_number,
+    })),
+  );
 
   const candidates = await relationshipsRepository.retrieveLatestBetween([
     ...membersByObjectRef.keys(),
@@ -144,7 +155,8 @@ async function resolveClosedGraph(memberEntries, options = {}) {
       if (
         authored &&
         authored.object_ref === pin.object_ref &&
-        authored.object_modified.getTime() !== pin.object_modified.getTime()
+        (authored.object_modified.getTime() !== pin.object_modified.getTime() ||
+          (authored.edit_number !== undefined && authored.edit_number !== pin.edit_number))
       ) {
         staleEndpoints.push(side);
       }
@@ -225,6 +237,9 @@ function entriesFromGraph(graph) {
     tier: 'members',
     object_ref: document.stix.id,
     object_modified: document.stix.modified,
+    ...(document.workspace?.edit_number === undefined
+      ? {}
+      : { edit_number: document.workspace.edit_number }),
   }));
   for (const candidate of graph.relationships) {
     entries.push({
@@ -235,6 +250,9 @@ function entriesFromGraph(graph) {
       kind: 'relationship',
       object_ref: candidate.relationship.stix.id,
       object_modified: candidate.relationship.stix.modified,
+      ...(candidate.relationship.workspace?.edit_number === undefined
+        ? {}
+        : { edit_number: candidate.relationship.workspace.edit_number }),
       source: candidate.source,
       target: candidate.target,
     });
@@ -248,6 +266,9 @@ function entriesFromGraph(graph) {
       kind: 'supporting',
       object_ref: document.stix.id,
       object_modified: document.stix.modified,
+      ...(isVersioned && document.workspace?.edit_number !== undefined
+        ? { edit_number: document.workspace.edit_number }
+        : {}),
       frozen_stix: isVersioned ? undefined : document.stix,
     });
   }
@@ -257,6 +278,9 @@ function entriesFromGraph(graph) {
       kind: 'link_target',
       object_ref: document.stix.id,
       object_modified: document.stix.modified,
+      ...(document.workspace?.edit_number === undefined
+        ? {}
+        : { edit_number: document.workspace.edit_number }),
     });
   }
   return entries;
@@ -301,7 +325,11 @@ async function persistManifest(snapshot, manifest, entries) {
     await primaryRevisionService.assertStoredEntries(
       entries
         .filter((entry) => entry.object_modified && !entry.frozen_stix)
-        .map((entry) => ({ object_ref: entry.object_ref, object_modified: entry.object_modified })),
+        .map(({ object_ref, object_modified, edit_number }) => ({
+          object_ref,
+          object_modified,
+          edit_number,
+        })),
     );
   } catch (err) {
     await discard(manifest.manifest_id);
@@ -529,6 +557,7 @@ async function buildSourceManifestEntries(snapshot, plan) {
             [{ object_ref: entry.object_ref, dependency: `${side}_ref` }],
           );
         }
+        assertEndpointEdit(entry, side, documentsByRevision, selectableKeys);
         if (!selectableKeys.has(revisionKey(endpoint.object_ref, endpoint.object_modified))) {
           throw sourcePlanIntegrityError(
             `Relationship '${entry.object_ref}' references an endpoint revision absent from the source graph.`,
@@ -630,6 +659,23 @@ function legacySelectedRevisionKeys(entries) {
   return selected;
 }
 
+// Legacy endpoint pairs remain valid. When an edit is recorded, it must match
+// the selected graph node; a different existing edit is not a substitute.
+function assertEndpointEdit(edge, side, documentsByRevision, selectedKeys) {
+  const pin = edge[side];
+  if (pin?.edit_number === undefined) return;
+  const key = revisionKey(pin.object_ref, pin.object_modified);
+  if (
+    !selectedKeys.has(key) ||
+    documentsByRevision.get(key)?.workspace?.edit_number !== pin.edit_number
+  ) {
+    throw new ReleaseContentIntegrityError(
+      [{ ...pin, relationship_ref: edge.object_ref, dependency: `${side}_edit` }],
+      { details: 'Relationship endpoint edit does not match the selected graph content.' },
+    );
+  }
+}
+
 async function replayEntries(entries, manifest) {
   const pointerOnly = manifest.schema_version >= MANIFEST_SCHEMA_VERSION;
   const versionedEntries = entries.filter(
@@ -641,6 +687,7 @@ async function replayEntries(entries, manifest) {
     versionedEntries.map((entry) => ({
       object_ref: entry.object_ref,
       object_modified: entry.object_modified,
+      edit_number: entry.edit_number,
     })),
   );
   const documentsByRevision = new Map(
@@ -663,6 +710,11 @@ async function replayEntries(entries, manifest) {
       )
     : legacySelectedRevisionKeys(entries);
 
+  for (const edge of entries) {
+    if (edge.kind !== 'relationship') continue;
+    assertEndpointEdit(edge, 'source', documentsByRevision, selectedRevisionKeys);
+    assertEndpointEdit(edge, 'target', documentsByRevision, selectedRevisionKeys);
+  }
   const selectedRelationships = entries.filter(
     (entry) =>
       entry.kind === 'relationship' &&

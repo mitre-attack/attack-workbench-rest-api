@@ -20,7 +20,7 @@ const revisionReference = require('../../lib/release-tracks/revision-reference')
 const conflictResolution = require('../../lib/release-tracks/conflict-resolution');
 const tierRevisionInvariant = require('../../lib/release-tracks/tier-revision-invariant');
 const logger = require('../../lib/logger');
-const { NotFoundError, BadRequestError } = require('../../exceptions');
+const { NotFoundError, BadRequestError, ReleaseConflictError } = require('../../exceptions');
 
 // Lazy-load workflowService to avoid circular dependency
 // (workflow-service imports snapshot-service, which is also imported here)
@@ -58,7 +58,7 @@ function assertStandardTrack(snapshot) {
 
 /**
  * Normalize a raw object_ref entry from the request body into a consistent
- * shape: `{ id: string, modified: string|undefined }`.
+ * shape: `{ id, modified?, edit_number? }`.
  *
  * The controller's Zod schema allows either a bare string or an object.
  */
@@ -66,7 +66,7 @@ function normalizeObjectRef(entry) {
   if (typeof entry === 'string') {
     return { id: entry, modified: undefined };
   }
-  return { id: entry.id, modified: entry.modified };
+  return entry;
 }
 
 // =============================================================================
@@ -95,9 +95,9 @@ exports.addCandidates = async function addCandidates(trackId, objectRefs, userId
 
   const now = new Date();
   const existingCandidates = workingSource.candidates || [];
-  const existingRevisionKeys = new Set(
+  const existingRevisions = new Map(
     tierRevisionInvariant.TIER_PRECEDENCE.flatMap((tier) => workingSource[tier] || []).map(
-      tierRevisionInvariant.revisionKey,
+      (entry) => [tierRevisionInvariant.revisionKey(entry), entry],
     ),
   );
   const newEntries = [];
@@ -113,10 +113,17 @@ exports.addCandidates = async function addCandidates(trackId, objectRefs, userId
         ? revisionReference.LATEST
         : new Date(entry.modified);
 
-    const revision = { object_ref: entry.id, object_modified: modified };
+    const revision = {
+      object_ref: entry.id,
+      object_modified: modified,
+      ...(entry.edit_number === undefined ? {} : { edit_number: entry.edit_number }),
+    };
     const revisionKey = tierRevisionInvariant.revisionKey(revision);
-    const isDuplicate = existingRevisionKeys.has(revisionKey);
-    if (isDuplicate) {
+    const existing = existingRevisions.get(revisionKey);
+    if (existing) {
+      if (entry.edit_number !== undefined && entry.edit_number !== existing.edit_number) {
+        throw new ReleaseConflictError('This revision already has a different selection', revision);
+      }
       logger.verbose(
         `StandardTrackService: Skipping already-pinned candidate ${entry.id} @ ` +
           `${revisionReference.isLatest(modified) ? modified : modified.toISOString()}`,
@@ -130,7 +137,7 @@ exports.addCandidates = async function addCandidates(trackId, objectRefs, userId
       object_added_at: now,
       object_added_by: userId,
     });
-    existingRevisionKeys.add(revisionKey);
+    existingRevisions.set(revisionKey, revision);
   }
 
   if (newEntries.length === 0) {
@@ -142,7 +149,7 @@ exports.addCandidates = async function addCandidates(trackId, objectRefs, userId
       : source;
   }
 
-  await primaryRevisionService.assertRequestEntries(newEntries);
+  await validateNewSelectors(newEntries);
 
   // Same-object conflicts (the object_ref is already pinned in candidates at
   // a different revision) are resolved by the into_candidates policy.
@@ -326,12 +333,36 @@ exports.reviewCandidates = async function reviewCandidates(trackId, reviewData, 
  * @param {string} [userId]
  * @returns {Promise<Object>} The new snapshot
  */
-exports.promoteCandidates = async function promoteCandidates(trackId, objectRefs, userId) {
+exports.promoteCandidates = async function promoteCandidates(
+  trackId,
+  objectRefs,
+  userId,
+  expectedSnapshot,
+) {
+  const { withReleaseLock } = require('./versioning-service');
+  return withReleaseLock(trackId, (lease) =>
+    promoteLocked(trackId, objectRefs, userId, lease, expectedSnapshot),
+  );
+};
+
+async function promoteLocked(trackId, objectRefs, userId, lease, expectedSnapshot) {
   const source = await snapshotService.getLatestSnapshot(trackId);
   assertStandardTrack(source);
+  if (expectedSnapshot && !revisionReference.sameModified(expectedSnapshot, source.modified)) {
+    throw new ReleaseConflictError('The board changed. Reload and compare before promoting.', {
+      code: 'stale_snapshot',
+    });
+  }
 
   const now = new Date();
-  const refSet = new Set(objectRefs);
+  const refSet = new Set(objectRefs.filter((ref) => typeof ref === 'string'));
+  const exact = new Map();
+  for (const ref of objectRefs.filter((ref) => typeof ref !== 'string')) {
+    if (refSet.has(ref.object_ref) || exact.has(ref.object_ref))
+      throw new BadRequestError({ message: 'Specify one promotion selector per numbered object' });
+    exact.set(ref.object_ref, ref);
+  }
+  const unmatched = new Set(exact.keys());
   const existingCandidates = source.candidates || [];
   const existingStaged = source.staged || [];
 
@@ -339,13 +370,33 @@ exports.promoteCandidates = async function promoteCandidates(trackId, objectRefs
   const toPromote = [];
   const remainingCandidates = [];
   for (const candidate of existingCandidates) {
-    if (refSet.has(candidate.object_ref)) {
+    const pin = exact.get(candidate.object_ref);
+    if (pin && revisionReference.sameModified(pin.object_modified, candidate.object_modified)) {
+      if (candidate.edit_number !== undefined && candidate.edit_number !== pin.edit_number) {
+        throw new ReleaseConflictError('The candidate no longer selects this edit', pin);
+      }
+      toPromote.push({ ...candidate, edit_number: pin.edit_number });
+      unmatched.delete(candidate.object_ref);
+    } else if (refSet.has(candidate.object_ref)) {
+      if (
+        candidate.edit_number !== undefined &&
+        !expectedSnapshot &&
+        require('../../config/config').database.revisionStorage === 'numbered'
+      ) {
+        throw new ReleaseConflictError(
+          'An exact edit or displayed snapshot is required for promotion',
+          { code: 'selection_required' },
+        );
+      }
       toPromote.push(candidate);
     } else {
       remainingCandidates.push(candidate);
     }
   }
 
+  if (unmatched.size)
+    throw new BadRequestError({ message: 'The selected revision is no longer a pinned candidate' });
+  if (exact.size) await primaryRevisionService.assertRequestEntries([...exact.values()]);
   if (toPromote.length === 0) {
     throw new NotFoundError({
       details: 'None of the specified object_refs were found in the candidates tier',
@@ -356,6 +407,7 @@ exports.promoteCandidates = async function promoteCandidates(trackId, objectRefs
   const newStagedEntries = toPromote.map((c) => ({
     object_ref: c.object_ref,
     object_modified: c.object_modified,
+    ...(c.edit_number === undefined ? {} : { edit_number: c.edit_number }),
     object_status: c.object_status,
     object_staged_at: now,
     object_staged_by: userId,
@@ -374,6 +426,19 @@ exports.promoteCandidates = async function promoteCandidates(trackId, objectRefs
     policy,
   );
 
+  for (const pin of exact.values()) {
+    if (
+      !mergedStaged.some(
+        (c) =>
+          c.object_ref === pin.object_ref &&
+          revisionReference.sameModified(c.object_modified, pin.object_modified) &&
+          c.edit_number === pin.edit_number,
+      )
+    )
+      throw new BadRequestError({
+        message: 'Track policy did not select the requested edit for staging',
+      });
+  }
   // If any were rejected, put them back in candidates
   const rejectedRefs = new Set(rejected.map((r) => r.object_ref));
   const finalCandidates = [
@@ -388,7 +453,7 @@ exports.promoteCandidates = async function promoteCandidates(trackId, objectRefs
       candidates: finalCandidates,
       staged: mergedStaged,
     },
-    { creationCause: CreationCause.CandidatesPromoted, userAccountId: userId },
+    { creationCause: CreationCause.CandidatesPromoted, userAccountId: userId, lease },
   );
 
   logger.verbose(
@@ -396,7 +461,7 @@ exports.promoteCandidates = async function promoteCandidates(trackId, objectRefs
       `rejected ${rejected.length} in track "${trackId}"`,
   );
   return snapshot;
-};
+}
 
 /**
  * Update the version pin (object_modified) of a specific candidate.
@@ -430,6 +495,11 @@ exports.updateCandidateVersion = async function updateCandidateVersion(
         ...candidate,
         object_modified: revisionReference.normalize(data.new_modified),
       };
+      if (
+        !revisionReference.sameModified(candidate.object_modified, updatedEntry.object_modified)
+      ) {
+        delete updatedEntry.edit_number;
+      }
       return updatedEntry;
     }
     return candidate;
@@ -443,7 +513,7 @@ exports.updateCandidateVersion = async function updateCandidateVersion(
     });
   }
 
-  await primaryRevisionService.assertRequestEntries([updatedEntry]);
+  await validateNewSelectors([updatedEntry]);
 
   const snapshot = await snapshotService.cloneSnapshot(
     trackId,
@@ -511,6 +581,7 @@ exports.demoteStaged = async function demoteStaged(trackId, objectRefs, userId) 
       demotedEntries.push({
         object_ref: staged.object_ref,
         object_modified: staged.object_modified,
+        ...(staged.edit_number === undefined ? {} : { edit_number: staged.edit_number }),
         object_status: staged.object_status || 'work-in-progress',
         object_added_at: now,
         object_added_by: userId,
@@ -612,3 +683,26 @@ exports.listObjectVersions = async function listObjectVersions(trackId, objectRe
 
   return { versions };
 };
+
+// Record a unique numbered selection, never freeze an intentional latest selector.
+async function validateNewSelectors(entries) {
+  const { documents } = await primaryRevisionService.assertRequestEntries(entries);
+  // Legacy date-only candidates follow the revision head; do not freeze
+  // them merely because a transitional fixture already has edit numbers.
+  if (require('../../config/config').database.revisionStorage !== 'numbered') return;
+  const edits = new Map(
+    documents.map((doc) => [
+      tierRevisionInvariant.revisionKey({
+        object_ref: doc.stix.id,
+        object_modified: doc.stix.modified,
+      }),
+      doc.workspace?.edit_number,
+    ]),
+  );
+  for (const entry of entries) {
+    if (entry.edit_number !== undefined || revisionReference.isLatest(entry.object_modified))
+      continue;
+    const edit = edits.get(tierRevisionInvariant.revisionKey(entry));
+    if (edit !== undefined) entry.edit_number = edit;
+  }
+}

@@ -4,6 +4,7 @@ const AbstractRepository = require('./_abstract.repository');
 const _ = require('lodash');
 const regexValidator = require('../lib/regex');
 const { lastUpdatedByQueryHelper } = require('../lib/request-parameter-helper');
+const { exactEditFilter, revisionFilter } = require('../lib/exact-edit-reference');
 const {
   DatabaseError,
   DuplicateIdError,
@@ -13,10 +14,45 @@ const {
 
 const logger = require('../lib/logger');
 
+// Only for Library and authoring reads. Historical pins are never resolved by sorting.
+function visibleHead(model, selector) {
+  return model
+    .findOne({ ...selector, 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null })
+    .setOptions({ strictQuery: false })
+    .sort({ 'stix.modified': -1, 'workspace.edit_number': -1 });
+}
+
+function revisionConditions(entries) {
+  return entries.map(({ object_ref, object_modified }) => {
+    if (typeof object_ref !== 'string')
+      throw new BadlyFormattedParameterError({ parameterName: 'object_ref' });
+    return {
+      'stix.id': object_ref,
+      'stix.modified': object_modified == null ? null : new Date(object_modified),
+    };
+  });
+}
+
 class BaseRepository extends AbstractRepository {
   constructor(model) {
     super();
     this.model = model;
+  }
+
+  // Library lists count logical rows before paginating, never storage edits.
+  // Apply user filters AFTER head selection so an obsolete edit cannot match.
+  static libraryHeads(versions = 'latest') {
+    return [
+      { $match: { 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null } },
+      { $sort: { 'stix.id': 1, 'stix.modified': -1, 'workspace.edit_number': -1 } },
+      {
+        $group: {
+          _id: versions === 'latest' ? '$stix.id' : { id: '$stix.id', modified: '$stix.modified' },
+          document: { $first: '$$ROOT' },
+        },
+      },
+      { $replaceRoot: { newRoot: '$document' } },
+    ];
   }
 
   async retrieveAll(options) {
@@ -63,9 +99,7 @@ class BaseRepository extends AbstractRepository {
       // - Use the first document in each group (according to the value of stix.modified)
       // - Then apply query, skip and limit options
       const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         { $sort: { 'stix.id': 1 } },
         { $match: query },
       ];
@@ -145,12 +179,7 @@ class BaseRepository extends AbstractRepository {
 
       // Order of operations is critical here for correct bundle generation
       const aggregation = [
-        // Sort by STIX ID and modified date first
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        // Group to get latest version of each object
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        // Replace root to flatten the document
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         // Final sort by STIX ID
         { $sort: { 'stix.id': 1 } },
         // Apply our domain-specific query
@@ -173,7 +202,7 @@ class BaseRepository extends AbstractRepository {
 
   async retrieveOneById(stixId) {
     try {
-      return await this.model.findOne({ 'stix.id': stixId }).exec();
+      return await visibleHead(this.model, { 'stix.id': stixId }).exec();
     } catch (err) {
       throw new DatabaseError(err);
     }
@@ -181,7 +210,7 @@ class BaseRepository extends AbstractRepository {
 
   async retrieveLatestByStixId(stixId) {
     try {
-      return await this.model.findOne({ 'stix.id': stixId }).sort('-stix.modified').exec();
+      return await visibleHead(this.model, { 'stix.id': stixId }).exec();
     } catch (err) {
       throw new DatabaseError(err);
     }
@@ -197,13 +226,43 @@ class BaseRepository extends AbstractRepository {
     }
   }
 
+  // Per-object editor history. Separate from mutable document lookups and sealed
+  // exact reads: neither a historical pin nor a write may mean “visible head”.
+  async retrieveVisibleRevisionHeadsLean(stixId, latestOnly = false) {
+    if (typeof stixId !== 'string')
+      throw new BadlyFormattedParameterError({ parameterName: 'stixId' });
+    try {
+      const pipeline = [
+        {
+          $match: {
+            'stix.id': stixId,
+            'workspace.deleted': { $ne: true },
+            'workspace.deleted_at': null,
+          },
+        },
+        { $sort: { 'stix.modified': -1, 'workspace.edit_number': -1 } },
+      ];
+      if (latestOnly) pipeline.push({ $limit: 1 });
+      else
+        pipeline.push(
+          { $group: { _id: '$stix.modified', doc: { $first: '$$ROOT' } } },
+          { $sort: { _id: -1 } },
+          { $replaceRoot: { newRoot: '$doc' } },
+        );
+      pipeline.push({ $project: { _id: 0, __v: 0, __t: 0 } });
+      return await this.model.aggregate(pipeline).exec();
+    } catch (err) {
+      throw new DatabaseError(err);
+    }
+  }
+
   async retrieveAllById(stixId) {
     try {
       // .lean() bypasses Mongoose toJSON/toObject transforms, so .select()
       // is needed to exclude internal fields at the query level.
       return await this.model
         .find({ 'stix.id': stixId })
-        .sort('-stix.modified')
+        .sort({ 'stix.modified': -1, 'workspace.edit_number': -1 })
         .select('-_id -__v -__t')
         .lean()
         .exec();
@@ -220,10 +279,7 @@ class BaseRepository extends AbstractRepository {
    */
   async retrieveLatestByAttackId(attackId) {
     try {
-      return await this.model
-        .findOne({ 'workspace.attack_id': attackId })
-        .sort('-stix.modified')
-        .exec();
+      return await visibleHead(this.model, { 'workspace.attack_id': attackId }).exec();
     } catch (err) {
       throw new DatabaseError(err);
     }
@@ -231,9 +287,7 @@ class BaseRepository extends AbstractRepository {
 
   async retrieveLatestByStixIdLean(stixId) {
     try {
-      return await this.model
-        .findOne({ 'stix.id': stixId })
-        .sort('-stix.modified')
+      return await visibleHead(this.model, { 'stix.id': stixId })
         .select('-_id -__v -__t')
         .lean()
         .exec();
@@ -242,9 +296,70 @@ class BaseRepository extends AbstractRepository {
     }
   }
 
-  async retrieveOneByVersion(stixId, modified) {
+  // Internal numbered-edit reads. Leave legacy pair-based callers (including release replay
+  // and writes) alone until their selectors have been migrated. Never infer legacy edit 1.
+  async retrieveExactEditLean(reference) {
+    return this._readVisibleEditLean(exactEditFilter(reference));
+  }
+
+  async retrieveRevisionPageLean(reference, offset, limit, requireUnique) {
+    const filter = revisionFilter(reference);
+    // For a revision-only snapshot pin, even a hidden sibling makes guessing unsafe.
+    // Read at most two documents in the same query; never count and then select separately.
+    if (!requireUnique)
+      Object.assign(filter, { 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null });
+    const docs = await this.model
+      .find(filter)
+      .setOptions({ strictQuery: false })
+      .sort({ 'workspace.edit_number': -1, _id: 1 })
+      .skip(requireUnique ? 0 : offset)
+      .limit(requireUnique ? 2 : limit + 1)
+      .select('-_id -__v -__t')
+      .lean()
+      .exec();
+    if (
+      requireUnique &&
+      (docs.length !== 1 || docs[0].workspace?.deleted || docs[0].workspace?.deleted_at)
+    )
+      return null;
+    return { data: docs.slice(0, limit), next_offset: docs.length > limit ? offset + limit : null };
+  }
+
+  async retrieveRevisionHeadLean(reference) {
+    return this._readVisibleEditLean({
+      ...revisionFilter(reference),
+      'workspace.edit_number': { $gte: 1 },
+    });
+  }
+
+  async _readVisibleEditLean(filter) {
     try {
-      return await this.model.findOne({ 'stix.id': stixId, 'stix.modified': modified }).exec();
+      // The application enables strictQuery. Keep these server-built predicates even on
+      // base models that don't yet declare modified or edit_number; never accept raw filters.
+      return await this.model
+        .findOne({ ...filter, 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null })
+        .setOptions({ strictQuery: false })
+        .sort({ 'workspace.edit_number': -1 })
+        .select('-_id -__v -__t')
+        .lean()
+        .exec();
+    } catch (err) {
+      throw new DatabaseError(err);
+    }
+  }
+
+  // Internal callers need the Mongo identity, which public serialization strips.
+  retrieveOneByVersionLean(stixId, modified) {
+    return this.retrieveOneByVersion(stixId, modified, { lean: true });
+  }
+
+  async retrieveOneByVersion(stixId, modified, { lean = false } = {}) {
+    try {
+      const query = visibleHead(this.model, {
+        'stix.id': stixId,
+        'stix.modified': new Date(modified),
+      });
+      return await (lean ? query.lean() : query).exec();
     } catch (err) {
       if (err.name === 'CastError') {
         throw new BadlyFormattedParameterError({ parameterName: 'stixId' });
@@ -281,13 +396,15 @@ class BaseRepository extends AbstractRepository {
     const startTime = Date.now();
 
     try {
-      const conditions = xMitreContents.map(({ object_ref, object_modified }) => ({
-        'stix.id': object_ref,
-        'stix.modified': object_modified,
-      }));
+      const conditions = revisionConditions(xMitreContents);
 
       // Use cursor for true streaming
-      const cursor = this.model.find({ $or: conditions }).select('-_id -__v -__t').lean().cursor();
+      const cursor = this.model
+        .find({ $or: conditions })
+        .setOptions({ strictQuery: false })
+        .select('-_id -__v -__t')
+        .lean()
+        .cursor();
 
       let count = 0;
       for (let doc = await cursor.next(); doc != null; doc = await cursor.next()) {
@@ -351,13 +468,11 @@ class BaseRepository extends AbstractRepository {
     const startTime = Date.now();
 
     try {
-      const conditions = xMitreContents.map(({ object_ref, object_modified }) => ({
-        'stix.id': object_ref,
-        'stix.modified': object_modified,
-      }));
+      const conditions = revisionConditions(xMitreContents);
 
       const documents = await this.model
         .find({ $or: conditions })
+        .setOptions({ strictQuery: false })
         .select('-_id -__v -__t')
         .lean()
         .exec();
@@ -506,7 +621,7 @@ class BaseRepository extends AbstractRepository {
     try {
       const documents = await this.model
         .find({ 'stix.id': { $in: stixIds } })
-        .sort('-stix.modified')
+        .sort({ 'stix.modified': -1, 'workspace.edit_number': -1 })
         .select('-_id -__v -__t')
         .lean()
         .exec();
@@ -543,9 +658,10 @@ class BaseRepository extends AbstractRepository {
     // that predicate. Match BSON dates directly to preserve the exact revision.
     return this.model.collection.updateMany(
       {
-        $or: entries.map(({ object_ref, object_modified }) => ({
+        $or: entries.map(({ object_ref, object_modified, edit_number }) => ({
           'stix.id': object_ref,
           'stix.modified': new Date(object_modified),
+          ...(edit_number === undefined ? {} : { 'workspace.edit_number': edit_number }),
         })),
         'workspace.workflow.state': { $ne: 'static' },
       },
@@ -563,10 +679,15 @@ class BaseRepository extends AbstractRepository {
    * @param {Date|string} stixModified - The revision's modified timestamp
    * @returns {Promise<Object[]|undefined>} The release_tracks entries, if any
    */
-  async retrieveBackrefsByVersionLean(stixId, stixModified) {
+  async retrieveBackrefsByVersionLean(stixId, stixModified, editNumber) {
     try {
       const document = await this.model
-        .findOne({ 'stix.id': stixId, 'stix.modified': new Date(stixModified) })
+        .findOne({
+          'stix.id': stixId,
+          'stix.modified': new Date(stixModified),
+          'workspace.edit_number': editNumber ?? { $exists: false },
+        })
+        .setOptions({ strictQuery: false })
         .select('workspace.release_tracks')
         .lean()
         .exec();
@@ -585,10 +706,15 @@ class BaseRepository extends AbstractRepository {
    * @param {string} stixId - The STIX ID
    * @returns {Promise<Object[]>} Lean documents with stix.id, stix.modified, workspace.release_tracks
    */
-  async retrieveMemberPinnedVersionsLean(stixId) {
+  async retrieveMemberPinnedVersionsLean(stixId, modified) {
     try {
       return await this.model
-        .find({ 'stix.id': stixId, 'workspace.release_tracks.tier': 'members' })
+        .find({
+          'stix.id': stixId,
+          'workspace.release_tracks.tier': 'members',
+          ...(modified ? { 'stix.modified': new Date(modified) } : {}),
+        })
+        .setOptions({ strictQuery: false })
         .select('stix.id stix.modified workspace.release_tracks')
         .lean()
         .exec();
@@ -650,9 +776,13 @@ class BaseRepository extends AbstractRepository {
             $or: batch.map((v) => ({
               'stix.id': v.object_ref,
               'stix.modified': new Date(v.object_modified),
+              ...(v.edit_number === undefined ? {} : { 'workspace.edit_number': v.edit_number }),
             })),
           })
-          .select('_id stix.id stix.modified')
+          .setOptions({ strictQuery: false }) // Preserve server-built exact edit predicates on base schemas.
+          .select(
+            '_id stix.id stix.modified workspace.edit_number workspace.deleted workspace.deleted_at',
+          )
           .lean()
           .exec();
         results.push(...documents);

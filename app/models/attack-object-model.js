@@ -42,9 +42,10 @@ const attackObjectSchema = new mongoose.Schema(attackObjectDefinition, options);
 // The pre-save hook that used to extract attack_id from external_references has been removed
 // to avoid circular dependencies with the new external reference builder.
 
-// Add an index on stix.id and stix.modified
-// This improves the efficiency of queries and enforces uniqueness on this combination of properties
-attackObjectSchema.index({ 'stix.id': 1, 'stix.modified': -1 }, { unique: true });
+// Numbered uniqueness is installed offline and verified before server startup.
+if (require('../config/config').database.revisionStorage === 'legacy') {
+  attackObjectSchema.index({ 'stix.id': 1, 'stix.modified': -1 }, { unique: true });
+}
 
 // Multikey index supporting reverse lookups from release tracks
 // (release-track backref reconciliation queries by workspace.release_tracks.id)

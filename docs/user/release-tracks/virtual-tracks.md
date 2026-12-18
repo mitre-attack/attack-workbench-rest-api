@@ -342,9 +342,16 @@ as `domain` fail with `400 Bad Request`; use the plural `domains`.
 
 When multiple component tracks contain the same object (same `stix.id`), the
 materialization records one duplicate object. Contributions with the same
-`modified` timestamp are the same exact revision, so they collapse to one
-member and do not constitute a conflict. The configured strategy is applied
-only when multiple distinct revisions remain. Four strategies are available:
+`modified` timestamp and the same `edit_number` collapse to one member. Two
+legacy references with no edit number also collapse if the revision is unambiguous.
+If components select different edits of one revision, or only one specifies an
+edit, materialization stops with `409 Conflict`. Resolve the selections in the
+component tracks before retrying. Revision priority does not decide which edit wins.
+
+Domain filters read the selected edit from each component. New virtual snapshots
+preserve its edit number through membership, quarantine and promotion. Existing
+tagged snapshots are not rewritten. The four strategies below apply only when
+multiple distinct revisions remain.
 
 Each surviving member is attributed to one component. The active strategy
 selects that source where applicable, with the component's required unique

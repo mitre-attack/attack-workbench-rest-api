@@ -14,8 +14,8 @@
 //     status: 'modified-in-place'|'work-in-progress'|'awaiting-review'|'reviewed'
 //   }
 //
-// Backrefs are pinned to specific object revisions: the entry lives on the
-// exact (stix.id, stix.modified) document that the track's tier entry pins.
+// A numbered pin is attributed only to its selected edit, not every document
+// sharing the revision timestamp. Never infer that unnumbered content is edit 1.
 //
 // Reconciliation is snapshot-driven and idempotent: given a track's current
 // (latest) snapshot, compute the desired set of backrefs and diff it against
@@ -32,6 +32,7 @@
 
 const logger = require('../logger');
 const revisionReference = require('./revision-reference');
+const { ReleaseContentIntegrityError } = require('../../exceptions');
 
 // Snapshot tier array names, also used verbatim as the backref `tier` value.
 // Order matters: if a revision somehow appears in multiple tiers, the first
@@ -82,6 +83,7 @@ function computeDesiredEntries(snapshot, includeRef) {
       desired.set(key, {
         objectRef: entry.object_ref,
         objectModified: entry.object_modified,
+        editNumber: entry.edit_number,
         tier: tierName,
         status: entryStatus(tierName, entry),
       });
@@ -89,6 +91,57 @@ function computeDesiredEntries(snapshot, includeRef) {
   }
 
   return desired;
+}
+
+// Resolve before diffing: even a backref that looks correct by tier and
+// timestamp can live on the wrong edit. Compare concrete Mongo document IDs.
+async function resolveDesiredDocuments(repository, desired) {
+  const revisions = await repository.retrieveVersionRefsLean(
+    [...desired.values()].map((want) => ({
+      object_ref: want.objectRef,
+      object_modified: want.objectModified,
+      edit_number: want.editNumber,
+    })),
+  );
+  const selected = new Map();
+  for (const doc of revisions) {
+    if (doc.workspace?.deleted || doc.workspace?.deleted_at) continue;
+    const key = versionKey(doc.stix.id, doc.stix.modified);
+    const previous = selected.get(key);
+    if (previous) {
+      // A candidate with no edit pin follows the same visible head its card displays.
+      // A staged/member pair alone cannot identify reviewed content when ambiguous.
+      const want = desired.get(key);
+      if (
+        want.tier !== 'candidates' ||
+        want.editNumber !== undefined ||
+        !Number.isSafeInteger(previous.workspace?.edit_number) ||
+        !Number.isSafeInteger(doc.workspace?.edit_number)
+      ) {
+        throw new ReleaseContentIntegrityError([
+          {
+            object_ref: want.objectRef,
+            object_modified: want.objectModified,
+            dependency: 'ambiguous_backref',
+          },
+        ]);
+      }
+      if (previous.workspace.edit_number >= doc.workspace.edit_number) continue;
+    }
+    selected.set(key, doc);
+  }
+  for (const [key, want] of desired) {
+    if (want.editNumber !== undefined && !selected.has(key))
+      throw new ReleaseContentIntegrityError([
+        {
+          object_ref: want.objectRef,
+          object_modified: want.objectModified,
+          edit_number: want.editNumber,
+          dependency: 'backref_edit',
+        },
+      ]);
+  }
+  return selected;
 }
 
 /**
@@ -116,6 +169,7 @@ async function reconcile(repository, trackId, snapshot, includeRef) {
   }
 
   const desired = computeDesiredEntries(resolvedSnapshot, includeRef);
+  const documentsByKey = await resolveDesiredDocuments(repository, desired);
   const current = await repository.retrieveReleaseTrackRefsLean(trackId);
 
   const operations = [];
@@ -126,7 +180,7 @@ async function reconcile(repository, trackId, snapshot, includeRef) {
     const key = versionKey(document.stix.id, document.stix.modified);
     const want = desired.get(key);
 
-    if (!want) {
+    if (!want || !documentsByKey.get(key)?._id.equals(document._id)) {
       operations.push({
         updateOne: {
           filter: { _id: document._id },
@@ -171,16 +225,6 @@ async function reconcile(repository, trackId, snapshot, includeRef) {
   // Add entries to pinned revisions that don't carry one yet
   const missing = [...desired.entries()].filter(([key]) => !satisfied.has(key));
   if (missing.length > 0) {
-    const revisions = await repository.retrieveVersionRefsLean(
-      missing.map(([, want]) => ({
-        object_ref: want.objectRef,
-        object_modified: want.objectModified,
-      })),
-    );
-    const documentsByKey = new Map(
-      revisions.map((doc) => [versionKey(doc.stix.id, doc.stix.modified), doc]),
-    );
-
     for (const [key, want] of missing) {
       const document = documentsByKey.get(key);
       if (!document) {

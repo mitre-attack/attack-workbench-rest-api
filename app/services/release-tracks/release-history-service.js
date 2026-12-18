@@ -101,6 +101,8 @@ exports.getReleasesByObject = async function getReleasesByObject(objectRef, opti
         tagged_at: release.tagged_at,
         tagged_by: release.tagged_by,
         object_modified: member.object_modified,
+        ...(track.type === 'standard' && { auto_promote: snapshot.config?.auto_promote }),
+        ...(member.edit_number != null && { edit_number: member.edit_number }),
       };
     });
   });

@@ -1,5 +1,6 @@
 'use strict';
 
+const authoringOptions = require('../lib/authoring-options');
 const techniquesService = require('../services/stix/techniques-service');
 const logger = require('../lib/logger');
 const {
@@ -92,9 +93,8 @@ exports.retrieveVersionById = async function (req, res) {
 exports.create = async function (req, res, next) {
   const options = {
     import: false,
-    userAccountId: req.user?.userAccountId,
+    ...authoringOptions(req),
     parentTechniqueId: req.query.parentTechniqueId,
-    dryRun: req.query.dryRun === 'true' || req.query.dryRun === true,
   };
 
   try {
@@ -119,7 +119,7 @@ exports.create = async function (req, res, next) {
 };
 
 exports.updateFull = async function (req, res, next) {
-  const options = { dryRun: req.query.dryRun === 'true' || req.query.dryRun === true };
+  const options = authoringOptions(req);
 
   try {
     const result = await techniquesService.updateFull(

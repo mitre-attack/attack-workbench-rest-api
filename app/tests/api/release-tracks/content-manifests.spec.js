@@ -14,6 +14,7 @@ const {
   ReleaseTrackContentManifestEntry,
 } = require('../../../models/release-tracks/release-track-content-manifest-model');
 const AttackObject = require('../../../models/attack-object-model');
+const Relationship = require('../../../models/relationship-model');
 const { releaseExactMembers, stageExactMembers } = require('./release-track-test-helpers');
 
 const markingDefinitionId = 'marking-definition--613f2e26-407d-48c7-9eca-b8e91df99dc9';
@@ -111,6 +112,116 @@ describe('Sealed release-track content manifests', function () {
   async function entriesFor(manifestId) {
     return ReleaseTrackContentManifestEntry.find({ manifest_id: manifestId }).lean().exec();
   }
+
+  it('preserves exact references and sealed export bytes when legacy fixture revisions are numbered', async function () {
+    const left = await post('/api/techniques', technique('Numbering source'));
+    const right = await post('/api/techniques', technique('Numbering target'));
+    const edge = await post('/api/relationships', relationship(left, right));
+    const track = await createTrack('Legacy numbering rehearsal');
+    const released = await releaseExactMembers(app, passportCookie, track.id, [left, right]);
+    const versions = ['2.0', '2.1'];
+    const snapshotPath = `/api/release-tracks/${track.id}/snapshots/${encodeURIComponent(released.modified)}`;
+    const exportText = async (version) =>
+      (
+        await authenticated(
+          request(app).get(`${snapshotPath}?format=bundle&stixVersion=${version}`),
+        ).expect(200)
+      ).text;
+    const before = await Promise.all(versions.map(exportText));
+    const membersBefore = (await get(snapshotPath)).members;
+    const entries = await entriesFor(released.content_manifest_id);
+    const items = [
+      [AttackObject, left],
+      [AttackObject, right],
+      [Relationship, edge],
+    ];
+    const { transition } = require('../../../lib/migration/transition-revision-storage');
+    const db = AttackObject.db.db;
+    const plan = await transition(db);
+    for (const action of ['apply', 'rollback']) {
+      await transition(db, action, plan.digest);
+      expect(await entriesFor(released.content_manifest_id)).toEqual(entries);
+      expect((await get(snapshotPath)).members).toEqual(membersBefore);
+      expect(await Promise.all(versions.map(exportText))).toEqual(before);
+    }
+
+    // Only these three synthetic documents, under the original unique pair indexes.
+    // No migration registration, collection-wide update, or production entry point.
+    async function numberFixture(model, object) {
+      const pair = { 'stix.id': object.stix.id, 'stix.modified': new Date(object.stix.modified) };
+      const result = await model.collection.updateOne(
+        { ...pair, 'workspace.edit_number': { $exists: false } },
+        { $set: { 'workspace.edit_number': 1 } },
+      );
+      if (
+        !result.modifiedCount &&
+        !(await model.collection.findOne({ ...pair, 'workspace.edit_number': 1 }))
+      )
+        throw new Error('Missing or conflicting legacy revision');
+      return result.modifiedCount;
+    }
+    const editUrl = (object) =>
+      `/api/attack-objects/${object.stix.id}/modified/${object.stix.modified}/edits/1`;
+    for (const [, object] of items) await get(editUrl(object), 404);
+    // Interrupt after one item; replay the whole batch. No duplicate, renumber or invented parent.
+    expect(await numberFixture(...items[0])).toBe(1);
+    for (const [index, [model, object]] of items.entries()) {
+      expect(await numberFixture(model, object)).toBe(index === 0 ? 0 : 1);
+      const exact = await get(editUrl(object));
+      expect(exact.stix).toEqual(object.stix);
+      expect(exact.workspace).not.toHaveProperty('provenance.parent');
+    }
+    expect(await entriesFor(released.content_manifest_id)).toEqual(entries);
+    expect((await get(snapshotPath)).members).toEqual(membersBefore);
+    expect(await Promise.all(versions.map(exportText))).toEqual(before);
+    for (const [i, version] of versions.entries()) {
+      expect(sha256(JSON.parse(before[i]))).toBe(
+        released.bundle_hashes[`stix_2_${version.split('.')[1]}`],
+      );
+    }
+
+    // Before admitting writes, the original unique pair guard can be restored.
+    // Roll back only numbers assigned by this rehearsal, never existing edits.
+    const pairKey = { 'stix.id': 1, 'stix.modified': -1 };
+    const editKey = { ...pairKey, 'workspace.edit_number': -1 };
+    const guards = [];
+    for (const model of [AttackObject, Relationship]) {
+      const collection = model.collection;
+      const pair = (await collection.indexes()).find(
+        (index) => index.unique && JSON.stringify(index.key) === JSON.stringify(pairKey),
+      );
+      expect(pair).toBeDefined();
+      const triple = await collection.createIndex(editKey, { unique: true });
+      await collection.dropIndex(pair.name);
+      guards.push({ collection, pair, triple });
+    }
+    expect(await Promise.all(versions.map(exportText))).toEqual(before);
+    // Reestablish both constraints before removing either triple index.
+    for (const { collection, pair } of guards) {
+      const { key, ...options } = pair;
+      await collection.createIndex(key, options);
+      expect(await collection.indexes()).toContainEqual(pair);
+    }
+    for (const { collection, triple } of guards) await collection.dropIndex(triple);
+    for (const [model, object] of items) {
+      const result = await model.collection.updateOne(
+        {
+          'stix.id': object.stix.id,
+          'stix.modified': new Date(object.stix.modified),
+          'workspace.edit_number': 1,
+          'workspace.provenance': { $exists: false },
+        },
+        { $unset: { 'workspace.edit_number': '' } },
+      );
+      expect(result.modifiedCount).toBe(1);
+      await get(editUrl(object), 404);
+    }
+    expect(await entriesFor(released.content_manifest_id)).toEqual(entries);
+    expect((await get(snapshotPath)).members).toEqual(membersBefore);
+    expect(await Promise.all(versions.map(exportText))).toEqual(before);
+    for (const item of items) expect(await numberFixture(...item)).toBe(1);
+    expect(await Promise.all(versions.map(exportText))).toEqual(before);
+  });
 
   it('seals a manifest at creation, inherits it through workflow clones, and reseals at release', async function () {
     const primary = await post('/api/techniques', technique('Sealed Primary'));
@@ -589,6 +700,92 @@ describe('Sealed release-track content manifests', function () {
     ).expect(200);
     expect(accepted.body.stix.description).toBe(object.stix.description);
     expect(accepted.body.workspace.workflow.state).toBe('awaiting-review');
+  });
+
+  // Last fixture in this ephemeral database: closeConnection drops the database and indexes.
+  it('rehearses compound edit indexes without moving a sealed release', async function () {
+    const frozen = await post('/api/techniques', technique('Frozen index fixture'));
+    const outside = await post('/api/techniques', technique('Unprotected index fixture'));
+    const edge = await post('/api/relationships', relationship(frozen, outside));
+    const track = await createTrack('Isolated index rehearsal');
+    const release = await releaseExactMembers(app, passportCookie, track.id, [frozen]);
+    const entries = await entriesFor(release.content_manifest_id);
+    expect(
+      entries.some((e) => e.object_ref === edge.stix.id || e.object_ref === outside.stix.id),
+    ).toBe(false);
+    const snapshots = `/api/release-tracks/${track.id}/snapshots/${release.modified}`;
+    const exportBodies = () =>
+      Promise.all(
+        ['2.0', '2.1'].map(
+          async (v) =>
+            (
+              await authenticated(
+                request(app).get(`${snapshots}?format=bundle&stixVersion=${v}`),
+              ).expect(200)
+            ).text,
+        ),
+      );
+    const before = await exportBodies();
+    const ref = (o) => ({ 'stix.id': o.stix.id, 'stix.modified': new Date(o.stix.modified) });
+    const editPath = (o, n) =>
+      `/api/attack-objects/${o.stix.id}/modified/${o.stix.modified}/edits/${n}`;
+    const legacyKey = { 'stix.id': 1, 'stix.modified': -1 };
+    const editKey = { ...legacyKey, 'workspace.edit_number': -1 };
+    for (const [model, objects] of [
+      [AttackObject, [frozen, outside]],
+      [Relationship, [edge]],
+    ]) {
+      const collection = model.collection;
+      const legacy = (await collection.indexes()).find(
+        (i) => i.unique && JSON.stringify(i.key) === JSON.stringify(legacyKey),
+      );
+      expect(legacy).toBeDefined();
+      for (const object of objects) {
+        const numbered = await collection.updateOne(
+          { ...ref(object), 'workspace.edit_number': { $exists: false } },
+          { $set: { 'workspace.edit_number': 1 } },
+        );
+        expect(numbered.modifiedCount).toBe(1);
+      }
+      // Install new uniqueness first. Never leave an interval without either guard.
+      await collection.createIndex(editKey, { name: 'fixture_unique_edit', unique: true });
+      const editable = objects.at(-1);
+      const next = await collection.findOne(ref(editable), { projection: { _id: 0 } });
+      next.workspace.edit_number = 2;
+      next.stix.description = 'Synthetic second edit';
+      await expect(collection.insertOne({ ...next })).rejects.toMatchObject({
+        code: 11000,
+        keyPattern: legacyKey,
+      });
+      await collection.dropIndex(legacy.name);
+      // Fixture seeding, not an enabled Workbench writer. No second edit of the frozen member.
+      await collection.insertOne({ ...next });
+      await expect(collection.insertOne({ ...next })).rejects.toMatchObject({
+        code: 11000,
+        keyPattern: editKey,
+      });
+      expect((await get(editPath(editable, 1))).stix.description).toBe(editable.stix.description);
+      expect((await get(editPath(editable, 2))).stix.description).toBe(next.stix.description);
+      // Once a second edit exists, reverting the index alone is not a valid downgrade.
+      await expect(
+        collection.createIndex(legacyKey, { name: legacy.name, unique: true }),
+      ).rejects.toMatchObject({ code: 11000 });
+    }
+    const correction = structuredClone(frozen);
+    correction.stix.description = 'Corrected in a new revision';
+    await authenticated(
+      request(app)
+        .put(`/api/techniques/${frozen.stix.id}/modified/${frozen.stix.modified}`)
+        .send(correction),
+    ).expect(409);
+    correction.stix.modified = new Date(Date.parse(frozen.stix.modified) + 1000).toISOString();
+    const derivative = await post('/api/techniques', correction);
+    expect(derivative.stix.id).toBe(frozen.stix.id);
+    expect(derivative.stix.modified).not.toBe(frozen.stix.modified);
+    expect((await get(editPath(frozen, 1))).stix.description).toBe(frozen.stix.description);
+    await get(editPath(frozen, 2), 404);
+    expect(await entriesFor(release.content_manifest_id)).toEqual(entries);
+    expect(await exportBodies()).toEqual(before);
   });
 
   after(async function () {

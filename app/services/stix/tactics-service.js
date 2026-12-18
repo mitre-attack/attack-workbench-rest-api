@@ -9,12 +9,28 @@ const { BadlyFormattedParameterError, MissingParameterError } = require('../../e
 const EventBus = require('../../lib/event-bus');
 const EventConstants = require('../../lib/event-constants');
 const logger = require('../../lib/logger');
+const { LifecycleConflictError } = require('../../exceptions');
+const rename = Symbol('tacticRename');
+
+function checkRename(oldShortname, newShortname) {
+  if (!oldShortname || oldShortname === newShortname) return false;
+  // Neither legacy cascade preserves immutable edits and operation provenance.
+  if (config.database.revisionStorage === 'numbered') {
+    throw new LifecycleConflictError(
+      'Tactic renames require a separate technique revision operation',
+      {
+        code: 'tactic_rename_requires_fanout',
+      },
+    );
+  }
+  return Boolean(newShortname);
+}
 
 /**
  * Service for managing tactics
  *
  * Lifecycle hooks:
- * - beforeUpdate: Detects changes to x_mitre_shortname and stores old/new values
+ * - beforeUpdate: Rejects unsafe numbered shortname cascades before persistence
  * - afterUpdate: Emits domain event when shortname changes so TechniquesService can
  *   update kill_chain_phases.phase_name on all connected techniques
  *
@@ -49,24 +65,18 @@ class TacticsService extends BaseService {
    * Compares against the current latest version; stores the change so afterCreate
    * can emit the domain event.
    */
-  // eslint-disable-next-line no-unused-vars
-  async beforeCreate(data, options) {
+  async beforeCreate(data, options = {}) {
     if (!data.stix?.id) {
       return; // Brand-new tactic — no previous version to compare against
     }
 
-    try {
-      const previousVersion = await tacticsRepository.retrieveLatestByStixId(data.stix.id);
-      if (!previousVersion) return;
-
-      const oldShortname = previousVersion.stix?.x_mitre_shortname;
-      const newShortname = data.stix?.x_mitre_shortname;
-
-      if (oldShortname && newShortname && oldShortname !== newShortname) {
-        this._shortnameChangeViaCreate = { oldShortname, newShortname };
-      }
-    } catch {
-      logger.debug(`TacticsService: No previous version found for tactic ${data.stix.id}`);
+    const previousVersion = await tacticsRepository.retrieveLatestByStixId(data.stix.id);
+    const oldShortname = previousVersion?.stix?.x_mitre_shortname;
+    const newShortname = data.stix.x_mitre_shortname;
+    if (checkRename(oldShortname, newShortname)) {
+      options[rename] = { oldShortname, newShortname };
+    } else {
+      delete options[rename];
     }
   }
 
@@ -74,10 +84,9 @@ class TacticsService extends BaseService {
    * Emit a domain event when a new tactic version has a changed x_mitre_shortname.
    * TechniquesService will create new technique versions to propagate the change.
    */
-  // eslint-disable-next-line no-unused-vars
-  async afterCreate(document, options) {
-    if (this._shortnameChangeViaCreate) {
-      const { oldShortname, newShortname } = this._shortnameChangeViaCreate;
+  async afterCreate(document, options = {}) {
+    if (options[rename]) {
+      const { oldShortname, newShortname } = options[rename];
 
       logger.info(
         `TacticsService: New tactic version with x_mitre_shortname change '${oldShortname}' -> '${newShortname}', emitting event`,
@@ -91,33 +100,24 @@ class TacticsService extends BaseService {
         domains: document.stix.x_mitre_domains || [],
         createNewVersion: true,
       });
-
-      delete this._shortnameChangeViaCreate;
     }
   }
 
   /**
    * Detect changes to x_mitre_shortname before the update is persisted.
-   * Stores the old/new values so afterUpdate can emit the domain event.
    */
-  // eslint-disable-next-line no-unused-vars
-  async beforeUpdate(stixId, stixModified, data, existingDocument, options) {
-    const oldShortname = existingDocument.stix?.x_mitre_shortname;
-    const newShortname = data.stix?.x_mitre_shortname;
-
-    if (oldShortname && newShortname && oldShortname !== newShortname) {
-      this._shortnameChange = { oldShortname, newShortname };
-    }
+  async beforeUpdate(_id, _modified, data, existingDocument) {
+    checkRename(existingDocument.stix.x_mitre_shortname, data.stix.x_mitre_shortname);
   }
 
   /**
    * Emit a domain event when x_mitre_shortname changed so TechniquesService can
    * update kill_chain_phases.phase_name on all connected techniques.
    */
-  async afterUpdate(updatedDocument) {
-    if (this._shortnameChange) {
-      const { oldShortname, newShortname } = this._shortnameChange;
-
+  async afterUpdate(updatedDocument, previousDocument) {
+    const oldShortname = previousDocument?.stix?.x_mitre_shortname;
+    const newShortname = updatedDocument.stix.x_mitre_shortname;
+    if (checkRename(oldShortname, newShortname)) {
       logger.info(
         `TacticsService: x_mitre_shortname changed '${oldShortname}' -> '${newShortname}', emitting event`,
         { tacticId: updatedDocument.stix.id },
@@ -129,8 +129,6 @@ class TacticsService extends BaseService {
         newShortname,
         domains: updatedDocument.stix.x_mitre_domains || [],
       });
-
-      delete this._shortnameChange;
     }
   }
 

@@ -11,6 +11,42 @@ const { releaseExactMembers } = require('./release-track-test-helpers');
 
 const staticMarkingDefinitionId = 'marking-definition--613f2e26-407d-48c7-9eca-b8e91df99dc9';
 
+describe('Virtual component edit identity', function () {
+  const { deduplicate } = require('../../../lib/release-tracks/deduplication-strategies');
+  const first = {
+    object_ref: 'attack-pattern--example',
+    object_modified: new Date(0),
+    edit_number: 2,
+    _source_track_id: 'first',
+    _source_priority: 0,
+  };
+  const other = { ...first, _source_track_id: 'second', _source_priority: 1 };
+
+  it('collapses identical pins but never silently chooses between sibling edits', function () {
+    for (const policy of [
+      'prioritize_latest_object',
+      'prioritize_higher_priority',
+      'prioritize_latest_snapshot',
+      'quarantine',
+    ]) {
+      const result = deduplicate([first, other], policy);
+      expect(result.members).toHaveLength(1);
+      expect(result.members[0].edit_number).toBe(2);
+      for (const edit_number of [3, undefined]) {
+        expect(() => deduplicate([first, { ...other, edit_number }], policy)).toThrow(
+          /disagree on the edit/,
+        );
+      }
+    }
+  });
+
+  it('keeps exact edits on distinct revisions routed to quarantine', function () {
+    const later = { ...other, object_modified: new Date(1000), edit_number: 5 };
+    const result = deduplicate([first, later], 'quarantine');
+    expect(result.quarantined.map((entry) => entry.edit_number).sort()).toEqual([2, 5]);
+  });
+});
+
 describe('Virtual release-track deduplication API', function () {
   let app;
   let passportCookie;

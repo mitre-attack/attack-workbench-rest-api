@@ -203,6 +203,12 @@ function loadConfig() {
         default: '',
         env: 'DATABASE_URL',
       },
+      revisionStorage: {
+        doc: 'Expected revision storage layout. This setting never migrates data or switches indexes.',
+        format: ['legacy', 'numbered'],
+        default: 'legacy',
+        env: 'WB_REST_REVISION_STORAGE',
+      },
       migration: {
         enable: {
           doc: 'Enable automatic database migration when starting the server',

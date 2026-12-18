@@ -2,6 +2,7 @@
 
 const AttackObject = require('../models/attack-object-model');
 const RelationshipModel = require('../models/relationship-model');
+const BaseRepository = require('./_base.repository');
 const { lastUpdatedByQueryHelper } = require('../lib/request-parameter-helper');
 
 class RecentActivityRepository {
@@ -29,19 +30,14 @@ class RecentActivityRepository {
     query['stix.modified'] = { $exists: true };
 
     // Build the aggregation
-    const aggregation = [];
-
-    // Sort objects by last modified
-    aggregation.push({ $sort: { 'stix.modified': -1 } });
+    const aggregation = BaseRepository.libraryHeads('all');
+    aggregation.push({ $match: query }, { $sort: { 'stix.modified': -1, 'stix.id': 1 } });
 
     // Limit documents to prevent memory issues
     const limit = options.limit ?? 0;
     if (limit) {
       aggregation.push({ $limit: limit });
     }
-
-    // Then apply query, skip and limit options
-    aggregation.push({ $match: query });
 
     // Retrieve the documents
     const objectDocuments = await this.attackObjectModel.aggregate(aggregation);
@@ -52,6 +48,7 @@ class RecentActivityRepository {
         from: 'attackObjects',
         localField: 'stix.source_ref',
         foreignField: 'stix.id',
+        pipeline: BaseRepository.libraryHeads(),
         as: 'source_objects',
       },
     });
@@ -60,6 +57,7 @@ class RecentActivityRepository {
         from: 'attackObjects',
         localField: 'stix.target_ref',
         foreignField: 'stix.id',
+        pipeline: BaseRepository.libraryHeads(),
         as: 'target_objects',
       },
     });

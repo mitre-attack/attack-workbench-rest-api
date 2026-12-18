@@ -88,14 +88,15 @@ async function assertAuthoring(data, previous) {
   }
 
   const added = addedReferences(stix, previous?.stix);
-  const becomesLatest = !previous || new Date(stix.modified) > new Date(previous.stix.modified);
-  if (
-    becomesLatest &&
-    stix.x_mitre_deprecated === true &&
-    (previous?.stix?.x_mitre_deprecated !== true || added.length > 0)
-  ) {
-    const check = await deprecationCheck(stix.id, data);
-    if (!check.can_deprecate) throw new DeprecationBlockedError(check);
+  if (stix.x_mitre_deprecated === true) {
+    // The source can be historical. Compare with the live lineage head,
+    // including a same-timestamp append, not just the chosen parent.
+    const head = stix.id ? await latest(stix.id) : null;
+    const becomesLatest = !head || new Date(stix.modified) >= new Date(head.stix.modified);
+    if (becomesLatest && (head?.stix?.x_mitre_deprecated !== true || added.length > 0)) {
+      const check = await deprecationCheck(stix.id, data);
+      if (!check.can_deprecate) throw new DeprecationBlockedError(check);
+    }
   }
   const targets = new Map();
   for (const ref of added) {
