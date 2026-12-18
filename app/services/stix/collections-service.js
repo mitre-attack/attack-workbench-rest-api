@@ -11,7 +11,44 @@ const {
   MissingParameterError,
   BadlyFormattedParameterError,
   InvalidQueryStringParameterError,
+  ReleaseConflictError,
 } = require('../../exceptions');
+
+const contentKey = (id, modified) => `${id}:${new Date(modified).getTime()}`;
+
+// STIX collection references have no edit number. Only a verified pre-cutover
+// mapping can distinguish the original from later edits of the same revision.
+function indexContents(objects) {
+  const groups = new Map();
+  for (const object of objects) {
+    const key = contentKey(object.stix.id, object.stix.modified);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(object);
+  }
+  const selected = new Map();
+  for (const [key, group] of groups) {
+    const matches =
+      group.length === 1
+        ? group
+        : group.filter(
+            (object) =>
+              object.workspace?.legacy_revision === true && object.workspace.edit_number === 1,
+          );
+    if (
+      matches.length !== 1 ||
+      matches[0].workspace?.edit_number > 1 ||
+      matches[0].workspace?.deleted ||
+      matches[0].workspace?.deleted_at
+    ) {
+      throw new ReleaseConflictError('Collection revision has no unique visible original', {
+        object_ref: group[0].stix.id,
+        object_modified: group[0].stix.modified,
+      });
+    }
+    selected.set(key, matches[0]);
+  }
+  return selected;
+}
 
 class CollectionsService extends BaseService {
   /**
@@ -28,11 +65,11 @@ class CollectionsService extends BaseService {
     const objects = await attackObjectsService.getBulkByIdAndModified(xMitreContents);
 
     // Create lookup map for ordering
-    const objectMap = new Map(objects.map((obj) => [`${obj.stix.id}:${obj.stix.modified}`, obj]));
+    const objectMap = indexContents(objects);
 
     // Return in original order, filtering out missing objects
     return xMitreContents
-      .map((ref) => objectMap.get(`${ref.object_ref}:${ref.object_modified}`))
+      .map((ref) => objectMap.get(contentKey(ref.object_ref, ref.object_modified)))
       .filter(Boolean);
   }
 
@@ -107,23 +144,15 @@ class CollectionsService extends BaseService {
       return;
     }
 
-    // Create a map to track original positions
-    const positionMap = new Map();
-    xMitreContents.forEach((ref, index) => {
-      const key = `${ref.object_ref}:${ref.object_modified}`;
-      positionMap.set(key, index);
-    });
-
-    // Stream objects with their original position
-    for await (const obj of attackObjectsService.streamBulkByIdAndModified(xMitreContents)) {
-      const key = `${obj.stix.id}:${obj.stix.modified}`;
-      const position = positionMap.get(key);
-
-      if (position !== undefined) {
-        yield {
-          position,
-          object: obj,
-        };
+    // Resolve bounded batches before yielding. Never stream an arbitrary sibling
+    // before learning whether the same revision has more than one edit.
+    const size = 500;
+    for (let start = 0; start < xMitreContents.length; start += size) {
+      const batch = xMitreContents.slice(start, start + size);
+      const selected = indexContents(await attackObjectsService.getBulkByIdAndModified(batch));
+      for (const [offset, ref] of batch.entries()) {
+        const object = selected.get(contentKey(ref.object_ref, ref.object_modified));
+        if (object) yield { position: start + offset, object };
       }
     }
   }
@@ -297,6 +326,7 @@ class CollectionsService extends BaseService {
     if (!stixId) {
       throw new MissingParameterError('stixId');
     }
+    BaseService.assertLegacyDeletion();
 
     const collections = await this.repository.retrieveOneByIdLean(stixId);
     if (!collections) {
@@ -331,6 +361,7 @@ class CollectionsService extends BaseService {
     if (!modified) {
       throw new MissingParameterError('modified');
     }
+    BaseService.assertLegacyDeletion();
 
     const collection = await this.repository.retrieveOneByVersionLean(stixId, modified);
 

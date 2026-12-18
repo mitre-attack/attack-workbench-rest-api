@@ -22,7 +22,22 @@ exports.initializeConnection = async function (options) {
 
   // Bootstrap db connection
   logger.info('Mongoose attempting to connect to ' + databaseUrl);
-  await mongoose.connect(databaseUrl);
+  // Internal recovery checks only. Never infer a cutover from the data or let
+  // Mongoose repair a restored database before its existing indexes are checked.
+  if (options?.numberedRecovery === true) {
+    if (mongoose.connection.readyState !== 0) {
+      throw new Error('Numbered recovery requires a fresh connection');
+    }
+    await mongoose.connect(databaseUrl, { autoCreate: false, autoIndex: false });
+    try {
+      await require('./migration/numbered-storage').verifyNumberedIndexes(mongoose.connection.db);
+    } catch (error) {
+      await mongoose.disconnect();
+      throw error;
+    }
+  } else {
+    await mongoose.connect(databaseUrl);
+  }
 
   logger.info('Mongoose connected to ' + databaseUrl);
 };

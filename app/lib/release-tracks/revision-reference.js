@@ -40,22 +40,33 @@ function compareModified(left, right) {
  * Resolve dynamic entries without mutating the stored snapshot representation.
  *
  * @param {Array<Object>} entries
- * @param {Map<string, Promise<Date>>} [latestByObjectRef]
+ * @param {Map<string, Promise<Object>>} [latestByObjectRef]
  * @returns {Promise<Array<Object>>}
  */
 async function resolveEntries(entries, latestByObjectRef = new Map()) {
   const resolveLatest = (objectRef) => {
     if (!latestByObjectRef.has(objectRef)) {
-      latestByObjectRef.set(objectRef, objectResolver.resolveLatestModified(objectRef));
+      latestByObjectRef.set(objectRef, objectResolver.resolveLatest(objectRef));
     }
     return latestByObjectRef.get(objectRef);
   };
 
   return Promise.all(
     (entries || []).map(async (entry) => {
-      const objectModified = isLatest(entry.object_modified)
+      if (
+        entry.edit_number !== undefined &&
+        (!Number.isSafeInteger(entry.edit_number) ||
+          entry.edit_number < 1 ||
+          isLatest(entry.object_modified))
+      ) {
+        throw new BadRequestError({
+          message: 'An edit pin requires an exact revision and a positive integer edit number',
+        });
+      }
+      const resolved = isLatest(entry.object_modified)
         ? await resolveLatest(entry.object_ref)
-        : new Date(entry.object_modified);
+        : { object_modified: new Date(entry.object_modified) };
+      const objectModified = resolved.object_modified;
 
       if (!(objectModified instanceof Date) || Number.isNaN(objectModified.getTime())) {
         throw new BadRequestError({
@@ -68,7 +79,7 @@ async function resolveEntries(entries, latestByObjectRef = new Map()) {
 
       return {
         ...entry,
-        object_modified: objectModified,
+        ...resolved,
       };
     }),
   );

@@ -1,5 +1,6 @@
 'use strict';
 
+const authoringOptions = require('../lib/authoring-options');
 const mitigationsService = require('../services/stix/mitigations-service');
 const logger = require('../lib/logger');
 const {
@@ -93,8 +94,7 @@ exports.create = async function (req, res, next) {
   const mitigationData = req.body;
   const options = {
     import: false,
-    userAccountId: req.user?.userAccountId,
-    dryRun: req.query.dryRun === 'true' || req.query.dryRun === true,
+    ...authoringOptions(req),
   };
 
   try {
@@ -118,7 +118,7 @@ exports.create = async function (req, res, next) {
 
 exports.updateFull = async function (req, res, next) {
   const mitigationData = req.body;
-  const options = { dryRun: req.query.dryRun === 'true' || req.query.dryRun === true };
+  const options = authoringOptions(req);
 
   try {
     const mitigation = await mitigationsService.updateFull(

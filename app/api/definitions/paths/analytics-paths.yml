@@ -121,13 +121,16 @@ paths:
         - 'Analytics'
       parameters:
         - $ref: '../components/query-parameters.yml#/components/parameters/dryRun'
+        - $ref: '../components/authoring.yml#/components/parameters/idempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               # type: object
-              $ref: '../components/analytics.yml#/components/schemas/analytic' # TODO delete after ADM integration complete
+              allOf:
+                - $ref: '../components/analytics.yml#/components/schemas/analytic'
+                - $ref: '../components/authoring.yml#/components/schemas/authoringEnvelope'
       responses:
         '201':
           description: 'The analytic has been successfully created.'
@@ -242,7 +245,9 @@ paths:
       summary: 'Update a analytic'
       operationId: 'analytic-update'
       description: |
-        This endpoint updates non-exported workspace metadata for one persisted STIX revision, identified by its STIX id and modified date. STIX content is immutable; create corrections as new POST revisions.
+        Legacy storage updates workspace metadata only; use POST for STIX corrections.
+        Numbered storage appends an edit to the selected unprotected revision. Supply change.source
+        matching the path and current visible edit, change.reason and an Idempotency-Key.
       tags:
         - 'Analytics'
       parameters:
@@ -259,13 +264,16 @@ paths:
           schema:
             type: string
         - $ref: '../components/query-parameters.yml#/components/parameters/dryRun'
+        - $ref: '../components/authoring.yml#/components/parameters/idempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               # type: object
-              $ref: '../components/analytics.yml#/components/schemas/analytic' # TODO delete after ADM integration complete
+              allOf:
+                - $ref: '../components/analytics.yml#/components/schemas/analytic'
+                - $ref: '../components/authoring.yml#/components/schemas/authoringEnvelope'
       responses:
         '200':
           description: 'The analytic was updated.'

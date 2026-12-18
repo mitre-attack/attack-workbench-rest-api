@@ -27,6 +27,9 @@ async function ensureReviewed(entries) {
     const reference = {
       object_ref: document.stix.id,
       object_modified: new Date(document.stix.modified).toISOString(),
+      ...(document.workspace?.edit_number === undefined
+        ? {}
+        : { edit_number: document.workspace.edit_number }),
     };
     // Match import policy for historical inactive content. Existence was checked
     // above; admission still retains the revision and updates its legacy state.
@@ -70,11 +73,12 @@ async function reviewSnapshotChanges(before, after, { membersWritten = false } =
   for (const tier of ['staged', 'members']) {
     const previous = new Set(
       (before?.[tier] || []).map(
-        (entry) => `${entry.object_ref}::${revisionReference.modifiedKey(entry.object_modified)}`,
+        (entry) =>
+          `${entry.object_ref}::${revisionReference.modifiedKey(entry.object_modified)}::${entry.edit_number ?? ''}`,
       ),
     );
     for (const entry of after[tier] || []) {
-      const key = `${entry.object_ref}::${revisionReference.modifiedKey(entry.object_modified)}`;
+      const key = `${entry.object_ref}::${revisionReference.modifiedKey(entry.object_modified)}::${entry.edit_number ?? ''}`;
       if ((tier === 'members' && membersWritten) || !previous.has(key)) entries.push(entry);
     }
   }

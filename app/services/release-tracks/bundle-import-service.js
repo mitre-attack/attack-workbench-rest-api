@@ -23,7 +23,27 @@ const types = require('../../lib/types');
 const logger = require('../../lib/logger');
 const snapshotService = require('./snapshot-service');
 const primaryRevisionService = require('./primary-revision-service');
-const { BadRequestError, DuplicateIdError } = require('../../exceptions');
+const { BadRequestError, DuplicateIdError, ReleaseConflictError } = require('../../exceptions');
+const { isDeepStrictEqual } = require('node:util');
+
+const pairKey = (ref) => JSON.stringify([ref.object_ref, new Date(ref.object_modified)]);
+
+// Compare the wire representation, not BSON dates, property order or workspace
+// metadata. Missing fields are not equivalent to invented defaults.
+async function matchingSelection(service, ref, incoming) {
+  const documents = await service.repository.findManyByIdAndModified([ref]);
+  if (!documents.length) return null;
+  const matches = documents.filter(
+    ({ stix, workspace }) =>
+      !workspace?.deleted &&
+      !workspace?.deleted_at &&
+      isDeepStrictEqual(JSON.parse(JSON.stringify(stix)), incoming),
+  );
+  if (matches.length !== 1)
+    throw new ReleaseConflictError('Bundle content does not identify one visible stored edit', ref);
+  const edit = matches[0].workspace?.edit_number;
+  return edit === undefined ? ref : { ...ref, edit_number: edit };
+}
 
 // ---------------------------------------------------------------------------
 // Service map — lazy-loaded to avoid circular dependency issues at startup.
@@ -162,21 +182,9 @@ async function importObject(stixObj, serviceMap, userId) {
     object_modified: stixObj.modified,
   };
 
-  // Check if this exact version already exists
-  try {
-    const existing = await service.retrieveVersionById(stixObj.id, stixObj.modified);
-    if (existing) {
-      logger.verbose(
-        `BundleImportService: Object "${stixObj.id}" @ ${stixObj.modified} already exists, skipping`,
-      );
-      return { imported: false, ref };
-    }
-  } catch (err) {
-    // retrieveVersionById may throw for various reasons; proceed with create attempt
-    logger.debug(
-      `BundleImportService: Could not check existence of "${stixObj.id}": ${err.message}`,
-    );
-  }
+  const incoming = JSON.parse(JSON.stringify(stixObj));
+  const selection = await matchingSelection(service, ref, incoming);
+  if (selection) return { imported: false, ref: selection };
 
   // Create the object
   try {
@@ -185,17 +193,15 @@ async function importObject(stixObj, serviceMap, userId) {
       workspace: {},
     };
 
-    await service.create(data, { import: true, userAccountId: userId });
-
-    logger.verbose(`BundleImportService: Imported "${stixObj.type}" "${stixObj.id}"`);
+    const created = await service.create(data, { import: true, userAccountId: userId });
+    const edit = created.workspace?.edit_number;
+    if (edit !== undefined) ref.edit_number = edit;
     return { imported: true, ref };
   } catch (err) {
     if (err instanceof DuplicateIdError || err.name === 'DuplicateIdError') {
-      // Race condition or index-level duplicate — treat as already-existing
-      logger.verbose(
-        `BundleImportService: Duplicate detected for "${stixObj.id}", treating as existing`,
-      );
-      return { imported: false, ref };
+      const raced = await matchingSelection(service, ref, incoming);
+      if (raced) return { imported: false, ref: raced };
+      throw err;
     }
 
     // A track must never retain a primary reference whose object failed to
@@ -283,10 +289,21 @@ exports.createTrackFromBundle = async function createTrackFromBundle(bundleData,
     collectionObj.x_mitre_contents.length > 0
   ) {
     // Use the collection's x_mitre_contents as the authoritative member list
-    memberEntries = collectionObj.x_mitre_contents.map((entry) => ({
-      object_ref: entry.object_ref,
-      object_modified: entry.object_modified,
-    }));
+    const selections = new Map();
+    for (const ref of importedRefs) {
+      const key = pairKey(ref);
+      if (selections.has(key) && selections.get(key).edit_number !== ref.edit_number) {
+        throw new ReleaseConflictError('Collection lists an ambiguous bundle revision', ref);
+      }
+      selections.set(key, ref);
+    }
+    memberEntries = collectionObj.x_mitre_contents.map(
+      (entry) =>
+        selections.get(pairKey(entry)) ?? {
+          object_ref: entry.object_ref,
+          object_modified: entry.object_modified,
+        },
+    );
     logger.verbose(
       `BundleImportService: Using collection x_mitre_contents (${memberEntries.length} entries)`,
     );

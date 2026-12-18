@@ -47,14 +47,7 @@ class MatrixRepository extends BaseRepository {
       // Build aggregation pipeline
       // Note: This matches the original stix-bundles-service.js logic
       const aggregation = [
-        // Sort by STIX ID and modified date to get latest versions
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-
-        // Group by STIX ID to get latest version of each matrix
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-
-        // Restore the full document structure
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
 
         // Final sort by STIX ID
         { $sort: { 'stix.id': 1 } },

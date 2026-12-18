@@ -31,9 +31,7 @@ class TechniqueRepository extends BaseRepository {
           : { 'stix.kill_chain_phases.phase_name': phaseName };
 
       const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         { $match: phaseMatch },
         { $project: { _id: 0, __v: 0, __t: 0 } },
       ];

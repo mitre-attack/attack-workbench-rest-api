@@ -25,6 +25,8 @@ async function runServer() {
   logger.info('Setting up the database connection...');
   try {
     await require('../app/lib/database-connection').initializeConnection();
+    const { verifyStartupStorage } = require('../app/lib/migration/numbered-storage');
+    await verifyStartupStorage(require('mongoose').connection.db, config.database.revisionStorage);
   } catch (err) {
     logger.error('Unable to connect to database');
     logger.error(err.message);
@@ -50,6 +52,7 @@ async function runServer() {
   } catch (err) {
     logger.error('Failed to create/update MongoDB views');
     logger.error(err.message);
+    if (config.database.revisionStorage === 'numbered') throw err;
     // Non-fatal: views enhance query performance but the app can still function
     logger.warn('Continuing startup despite view creation failure');
   }

@@ -1069,6 +1069,8 @@ POST /api/release-tracks/:id/candidates/promote
 }
 ```
 
+For a candidate pinned to a numbered revision, the Workbench snapshot also returns `displayed_edit` alongside its description. Pass that reference unchanged as an element of `object_refs` to stage the edit shown on the card. For example, if the card showed edit 2 and someone saves edit 3 before you promote it, the request still stages edit 2. If the selected revision is no longer a candidate or the edit is unavailable, the request fails without staging the other selections. A `latest` selector remains dynamic; the board does not invent an edit number for it or for unnumbered content.
+
 **Response:**
 
 ```json

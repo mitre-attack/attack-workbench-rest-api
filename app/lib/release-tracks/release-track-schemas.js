@@ -527,10 +527,18 @@ const cloneBodySchema = z
 /** POST /release-tracks/:id/candidates */
 const objectRefEntrySchema = z.union([
   stixIdentifierSchema,
-  z.object({
-    id: stixIdentifierSchema,
-    modified: z.iso.datetime().or(z.literal('latest')).optional(),
-  }),
+  z
+    .strictObject({
+      id: stixIdentifierSchema,
+      modified: z.iso.datetime().or(z.literal('latest')).optional(),
+      edit_number: z.number().int().positive().optional(),
+    })
+    .refine(
+      (entry) => entry.edit_number === undefined || (entry.modified && entry.modified !== 'latest'),
+      {
+        message: 'An edit number requires an exact modified timestamp',
+      },
+    ),
 ]);
 
 const addCandidatesBodySchema = z.object({
@@ -556,7 +564,12 @@ const reviewCandidatesBodySchema = z.object({
 
 /** POST /release-tracks/:id/candidates/promote */
 const promoteCandidatesBodySchema = z.object({
-  object_refs: z.array(stixIdentifierSchema).min(1),
+  expected_snapshot: z.iso.datetime().optional(),
+  object_refs: z
+    .array(
+      z.union([stixIdentifierSchema, require('../exact-edit-reference').exactEditReferenceSchema]),
+    )
+    .min(1),
 });
 
 /** POST /release-tracks/:id/staged/demote */

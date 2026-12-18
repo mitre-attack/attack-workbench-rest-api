@@ -1,5 +1,6 @@
 'use strict';
 
+const authoringOptions = require('../lib/authoring-options');
 const dataComponentsService = require('../services/stix/data-components-service');
 const logger = require('../lib/logger');
 
@@ -108,8 +109,7 @@ exports.create = async function (req, res, next) {
   const dataComponentData = req.body;
   const options = {
     import: false,
-    userAccountId: req.user?.userAccountId,
-    dryRun: req.query.dryRun === 'true' || req.query.dryRun === true,
+    ...authoringOptions(req),
   };
 
   try {
@@ -126,7 +126,7 @@ exports.create = async function (req, res, next) {
 
 exports.updateFull = async function (req, res, next) {
   const dataComponentData = req.body;
-  const options = { dryRun: req.query.dryRun === 'true' || req.query.dryRun === true };
+  const options = authoringOptions(req);
 
   try {
     const dataComponent = await dataComponentsService.updateFull(

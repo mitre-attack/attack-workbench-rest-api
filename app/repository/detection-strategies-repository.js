@@ -33,24 +33,10 @@ class DetectionStrategiesRepository extends BaseRepository {
       }
 
       const matchingStrategies = await this.model
-        .find(query)
-        .sort({ 'stix.id': 1, 'stix.modified': -1 })
+        .aggregate([...BaseRepository.libraryHeads(), { $match: query }])
         .exec();
-
-      // Get latest version of each detection strategy and extract analytic refs
-      const strategyGroups = {};
-      matchingStrategies.forEach((strategy) => {
-        const stixId = strategy.stix.id;
-        if (
-          !strategyGroups[stixId] ||
-          strategy.stix.modified > strategyGroups[stixId].stix.modified
-        ) {
-          strategyGroups[stixId] = strategy;
-        }
-      });
-
       const analyticRefs = [];
-      Object.values(strategyGroups).forEach((strategy) => {
+      matchingStrategies.forEach((strategy) => {
         if (
           strategy.stix.x_mitre_analytic_refs &&
           Array.isArray(strategy.stix.x_mitre_analytic_refs)
@@ -91,9 +77,7 @@ class DetectionStrategiesRepository extends BaseRepository {
       // Get all matching detection strategies and return only the latest version of each
       const aggregation = [
         { $match: query },
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         { $sort: { 'stix.id': 1 } },
       ];
 
@@ -130,9 +114,7 @@ class DetectionStrategiesRepository extends BaseRepository {
       // Get all matching detection strategies and return only the latest version of each
       const aggregation = [
         { $match: query },
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         { $sort: { 'stix.id': 1 } },
       ];
 

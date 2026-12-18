@@ -24,9 +24,7 @@ const primaryRevisionService = require('./primary-revision-service');
 const dynamicRepo = require('../../repository/release-tracks/release-track-dynamic.repository');
 const registryRepo = require('../../repository/release-tracks/release-track-registry.repository');
 const deduplicationStrategies = require('../../lib/release-tracks/deduplication-strategies');
-const objectResolver = require('../../lib/release-tracks/object-resolver');
-const EventBus = require('../../lib/event-bus');
-const Events = require('../../lib/event-constants');
+const revisionReference = require('../../lib/release-tracks/revision-reference');
 const logger = require('../../lib/logger');
 const {
   BadRequestError,
@@ -249,36 +247,24 @@ function applyFilters(members, filters, domainsByVersion) {
  *
  * @param {Array<Object>} componentTracks
  * @param {Array<Object>} resolutions
- * @returns {Promise<Map<string, Array<string>>>}
+ * @returns {Promise<Array<Map<string, Array<string>>>>} One revision map per component.
  */
 async function hydrateDomains(componentTracks, resolutions) {
-  const entries = [];
-  const seen = new Set();
-
-  for (let i = 0; i < componentTracks.length; i++) {
-    if (!componentTracks[i].filters?.domains?.length) continue;
-
-    for (const member of resolutions[i].members || []) {
-      const key = `${member.object_ref}::${new Date(member.object_modified).getTime()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push(member);
-    }
-  }
-
-  if (entries.length === 0) return new Map();
-
-  const results = await EventBus.emit(Events.ATTACK_OBJECT_REVISIONS_REQUESTED, { entries });
-  const documents = results?.[0];
-  if (!documents) {
-    throw new Error('Unable to hydrate ATT&CK object revisions for virtual domain filtering');
-  }
-
-  return new Map(
-    documents.map((document) => [
-      `${document.stix.id}::${new Date(document.stix.modified).getTime()}`,
-      getObjectDomains(document.stix),
-    ]),
+  // Resolve each component before applying its filter. Two sources can pin
+  // different edits of a revision; only surviving contributions can conflict.
+  return Promise.all(
+    componentTracks.map(async (component, index) => {
+      if (!component.filters?.domains?.length) return new Map();
+      const { documents } = await primaryRevisionService.assertStoredEntries(
+        resolutions[index].members || [],
+      );
+      return new Map(
+        documents.map(({ stix }) => [
+          `${stix.id}::${new Date(stix.modified).getTime()}`,
+          getObjectDomains(stix),
+        ]),
+      );
+    }),
   );
 }
 
@@ -289,41 +275,19 @@ async function hydrateDomains(componentTracks, resolutions) {
  * component data. The virtual snapshot itself never persists a moving ref.
  *
  * @param {Array<Object>} resolutions
- * @param {Map<string, Promise<Date>>} latestByObjectRef
+ * @param {Map<string, Promise<Object>>} latestByObjectRef
  * @returns {Promise<Array<Object>>}
  */
 async function lockComponentMemberRevisions(resolutions, latestByObjectRef) {
-  const resolveLatest = (objectRef) => {
-    if (!latestByObjectRef.has(objectRef)) {
-      latestByObjectRef.set(objectRef, objectResolver.resolveLatestModified(objectRef));
-    }
-    return latestByObjectRef.get(objectRef);
-  };
-
   return Promise.all(
     resolutions.map(async (snapshot) => ({
       ...snapshot,
-      members: await Promise.all(
-        (snapshot.members || []).map(async (member) => {
-          const unresolved = member.object_modified == null || member.object_modified === 'latest';
-          const objectModified = unresolved
-            ? await resolveLatest(member.object_ref)
-            : new Date(member.object_modified);
-
-          if (Number.isNaN(objectModified.getTime())) {
-            throw new BadRequestError({
-              message: 'Component snapshot contains an invalid member revision',
-              details:
-                `Component ${snapshot.id} member ${member.object_ref} must identify ` +
-                'an exact object_modified revision',
-            });
-          }
-
-          return {
-            ...member,
-            object_modified: objectModified,
-          };
-        }),
+      members: await revisionReference.resolveEntries(
+        (snapshot.members || []).map((member) => ({
+          ...member,
+          object_modified: member.object_modified ?? revisionReference.LATEST,
+        })),
+        latestByObjectRef,
       ),
     })),
   );
@@ -385,7 +349,7 @@ async function resolveComposition(snapshot, registryMap) {
     const totalObjectsInSource = sourceMembers.length;
 
     // Apply filters
-    const filteredMembers = applyFilters(sourceMembers, component.filters, domainsByVersion);
+    const filteredMembers = applyFilters(sourceMembers, component.filters, domainsByVersion[i]);
     const objectsAfterFilter = filteredMembers.length;
 
     // Annotate each member with source metadata for deduplication
@@ -393,6 +357,7 @@ async function resolveComposition(snapshot, registryMap) {
       allAnnotatedMembers.push({
         object_ref: member.object_ref,
         object_modified: member.object_modified,
+        ...(member.edit_number != null && { edit_number: member.edit_number }),
         _source_track_id: component.track_id,
         _source_track_name: registry.name,
         _source_snapshot_modified: resolvedSnapshot.modified,
@@ -716,6 +681,7 @@ exports.promoteQuarantinedObject = async function promoteQuarantinedObject(
       .concat({
         object_ref: selected.object_ref,
         object_modified: selected.object_modified,
+        ...(selected.edit_number != null && { edit_number: selected.edit_number }),
       });
     const quarantine = (source.quarantine || []).filter(
       (entry) => entry.object_ref !== selected.object_ref,

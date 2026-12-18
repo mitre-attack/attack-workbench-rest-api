@@ -127,6 +127,7 @@ exports.handleObjectModified = async function handleObjectModified(event) {
       if (result) results.push(result);
     } catch (err) {
       logger.error(`[member-sync] Error processing track ${trackInfo.trackId}: ${err.message}`);
+      if (event.operationId) throw err;
       // Continue processing other tracks; don't let one failure stop all
     }
   }
@@ -152,7 +153,7 @@ exports.handleObjectModified = async function handleObjectModified(event) {
  */
 async function findTracksReferencingObject(objectRef) {
   // Get all track IDs from registry
-  const allTracks = await registryRepo.findAll({ limit: 10000 });
+  const allTracks = await registryRepo.findAll();
   const results = [];
 
   for (const trackInfo of allTracks.data) {
@@ -178,6 +179,53 @@ async function findTracksReferencingObject(objectRef) {
   }
 
   return results;
+}
+
+// This is not a new-revision placement or a review decision. Only advance a
+// workflow entry that still selects the parent. A retry must not move it twice.
+async function handleEditAppended({ source, content, actor, migratedSource }) {
+  const { withReleaseLock } = require('./versioning-service');
+  const tracks = await findTracksReferencingObject(source.object_ref);
+  for (const { trackId } of tracks) {
+    await withReleaseLock(trackId, async (lease) => {
+      const snapshot = await dynamicRepo.getLatestSnapshot(trackId);
+      if (!snapshot || snapshot.type !== 'standard') return;
+      let changed = false;
+      let refresh = false;
+      const advance = (entry) => {
+        if (entry.object_ref !== source.object_ref) return entry;
+        if (revisionReference.isLatest(entry.object_modified)) {
+          refresh = true;
+          return entry;
+        }
+        if (!revisionReference.sameModified(entry.object_modified, source.object_modified))
+          return entry;
+        if (entry.edit_number === content.edit_number) refresh = true;
+        const original =
+          migratedSource && source.edit_number === 1 && entry.edit_number === undefined;
+        if (!original && entry.edit_number !== source.edit_number) return entry;
+        changed = true;
+        return { ...entry, edit_number: content.edit_number };
+      };
+      const candidates = (snapshot.candidates || []).map(advance);
+      const staged = (snapshot.staged || []).map(advance);
+      if (changed) {
+        await snapshotService.cloneSnapshot(
+          trackId,
+          snapshot,
+          { candidates, staged },
+          {
+            creationCause: CreationCause.MemberSynced,
+            userAccountId: actor,
+            lease,
+          },
+        );
+      } else if (refresh) {
+        await snapshotService.emitContentsChanged(trackId, snapshot);
+      }
+    });
+  }
+  return { tracksChecked: tracks.length };
 }
 
 // =============================================================================
@@ -487,12 +535,14 @@ async function handleStixObjectEvent(payload) {
     trigger: previousDocument ? 'in-place-update' : 'new-revision',
     // An object's original creator is not necessarily the user editing it.
     modifiedBy: options?.userAccountId || 'system',
+    operationId: options?.operationId,
   };
 
   try {
     await exports.handleObjectModified(event);
   } catch (err) {
     logger.error(`[member-sync] Error handling object modification: ${err.message}`, err);
+    if (options?.operationId) throw err;
   }
 }
 
@@ -598,6 +648,7 @@ async function handleStixObjectConvertedEvent(payload) {
  * the EventBus. Called automatically when this module is loaded.
  */
 function initializeEventListeners() {
+  EventBus.on(EventConstants.RELEASE_TRACK_EDIT_APPENDED, handleEditAppended);
   for (const eventName of STIX_OBJECT_EVENTS) {
     EventBus.on(eventName, handleStixObjectEvent);
   }

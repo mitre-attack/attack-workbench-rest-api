@@ -5,7 +5,7 @@ const Collection = require('../models/collection-model');
 const AttackObject = require('../models/attack-object-model');
 const regexValidator = require('../lib/regex');
 const { lastUpdatedByQueryHelper } = require('../lib/request-parameter-helper');
-const { DatabaseError, BadlyFormattedParameterError, DuplicateIdError } = require('../exceptions');
+const { DatabaseError } = require('../exceptions');
 
 class CollectionRepository extends BaseRepository {
   constructor(model, attackObjectModel) {
@@ -20,24 +20,6 @@ class CollectionRepository extends BaseRepository {
     try {
       return await this.model.find({ 'stix.id': stixId }).lean().exec();
     } catch (err) {
-      throw new DatabaseError(err);
-    }
-  }
-
-  // A lean variant of BaseService.retrieveOneByVersion
-  // TODO merge the two methods by supporting method argument 'lean=false' that toggles .lean() on/off
-  async retrieveOneByVersionLean(stixId, modified) {
-    try {
-      return await this.model
-        .findOne({ 'stix.id': stixId, 'stix.modified': modified })
-        .lean()
-        .exec();
-    } catch (err) {
-      if (err.name === 'CastError') {
-        throw new BadlyFormattedParameterError({ parameterName: 'stixId' });
-      } else if (err.name === 'MongoServerError' && err.code === 11000) {
-        throw new DuplicateIdError();
-      }
       throw new DatabaseError(err);
     }
   }
@@ -86,12 +68,10 @@ class CollectionRepository extends BaseRepository {
       }
 
       // Build the aggregation
-      const aggregation = [{ $sort: { 'stix.id': 1, 'stix.modified': -1 } }];
-      if (options.versions === 'latest') {
-        aggregation.push({ $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } });
-        aggregation.push({ $replaceRoot: { newRoot: '$document' } });
-        aggregation.push({ $sort: { 'stix.id': 1 } });
-      }
+      const aggregation = BaseRepository.libraryHeads(
+        options.versions === 'latest' ? 'latest' : 'all',
+      );
+      aggregation.push({ $sort: { 'stix.id': 1, 'stix.modified': -1 } });
 
       // Apply query, skip and limit options
       aggregation.push({ $match: query });

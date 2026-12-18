@@ -196,6 +196,16 @@ MongoDB database configuration.
 |--------------|-------------------------------------|------------------------------|---------|-------------|-------------------------------------------|
 | URL          | `DATABASE_URL`                      | `database.url`               | string  | *(empty)*   | MongoDB connection string (REQUIRED)      |
 | Auto-migrate | `WB_REST_DATABASE_MIGRATION_ENABLE` | `database.migration.enable`  | boolean | `true`      | Run migrations automatically on startup   |
+| Revision storage | `WB_REST_REVISION_STORAGE` | `database.revisionStorage` | enum | `legacy` | Expected storage layout: `legacy` or `numbered` |
+
+Keep `legacy` for existing installations. `numbered` is for isolated transition
+testing only. Changing the setting does not migrate data or install indexes.
+The server refuses numbered startup if either content collection lacks full
+unique edit keys, retains legacy pair uniqueness, or contains unnumbered revisions.
+Unversioned marking definitions do not require an edit number. Numbered startup
+also refuses pending legacy migrations, even when auto-migration is enabled.
+The default server refuses to open a database with a unique numbered index;
+switching back to `legacy` is not a downgrade procedure.
 
 **Examples:**
 

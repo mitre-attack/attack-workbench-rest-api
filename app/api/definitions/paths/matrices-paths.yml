@@ -101,13 +101,16 @@ paths:
         - 'Matrices'
       parameters:
         - $ref: '../components/query-parameters.yml#/components/parameters/dryRun'
+        - $ref: '../components/authoring.yml#/components/parameters/idempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               # type: object
-              $ref: '../components/matrices.yml#/components/schemas/matrix' # TODO delete after ADM integration complete
+              allOf:
+                - $ref: '../components/matrices.yml#/components/schemas/matrix'
+                - $ref: '../components/authoring.yml#/components/schemas/authoringEnvelope'
       responses:
         '201':
           description: 'The matrix has been successfully created.'
@@ -214,7 +217,9 @@ paths:
       summary: 'Update a matrix'
       operationId: 'matrix-update'
       description: |
-        This endpoint updates non-exported workspace metadata for one persisted STIX revision, identified by its STIX id and modified date. STIX content is immutable; create corrections as new POST revisions.
+        Legacy storage updates workspace metadata only; use POST for STIX corrections.
+        Numbered storage appends an edit to the selected unprotected revision. Supply change.source
+        matching the path and current visible edit, change.reason and an Idempotency-Key.
       tags:
         - 'Matrices'
       parameters:
@@ -231,13 +236,16 @@ paths:
           schema:
             type: string
         - $ref: '../components/query-parameters.yml#/components/parameters/dryRun'
+        - $ref: '../components/authoring.yml#/components/parameters/idempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               # type: object
-              $ref: '../components/matrices.yml#/components/schemas/matrix' # TODO delete after ADM integration complete
+              allOf:
+                - $ref: '../components/matrices.yml#/components/schemas/matrix'
+                - $ref: '../components/authoring.yml#/components/schemas/authoringEnvelope'
       responses:
         '200':
           description: 'The matrix was updated.'

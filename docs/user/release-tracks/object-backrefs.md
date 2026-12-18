@@ -6,6 +6,13 @@ an object through any standard getter (e.g. `GET /api/techniques/:stixId`,
 `GET /api/attack-objects`) and see its release-track membership without
 scanning tracks.
 
+For numbered content, read the backrefs on the **selected edit**. For example,
+if Core stages edit 2 and Defense follows edit 3 as a candidate, edit 2 shows
+Core's staged entry and edit 3 shows Defense's candidate entry. An older edit
+does not inherit either status. Reconciliation will not guess which of several
+edits a staged or member timestamp meant. Backrefs describe the current board;
+use the sealed release manifest to determine what a historical release shipped.
+
 ## Shape
 
 ```json

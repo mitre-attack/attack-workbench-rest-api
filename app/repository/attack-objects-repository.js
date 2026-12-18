@@ -2,24 +2,15 @@
 
 const BaseRepository = require('./_base.repository');
 const AttackObject = require('../models/attack-object-model');
+const Relationship = require('../models/relationship-model');
 const { lastUpdatedByQueryHelper } = require('../lib/request-parameter-helper');
-const {
-  MissingParameterError,
-  BadlyFormattedParameterError,
-  DuplicateIdError,
-  DatabaseError,
-} = require('../exceptions');
+const { MissingParameterError, DatabaseError } = require('../exceptions');
 const regexValidator = require('../lib/regex');
 
 class AttackObjectsRepository extends BaseRepository {
   async retrieveLatestGraphObjects() {
     return this.model
-      .aggregate([
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
-        { $project: { _id: 0, __v: 0, __t: 0 } },
-      ])
+      .aggregate([...BaseRepository.libraryHeads(), { $project: { _id: 0, __v: 0, __t: 0 } }])
       .exec();
   }
 
@@ -30,7 +21,8 @@ class AttackObjectsRepository extends BaseRepository {
   async retrieveReleaseTrackCoverage(types) {
     const aggregation = [
       { $match: { 'stix.type': { $in: types } } },
-      { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
+      { $match: { 'workspace.deleted': { $ne: true }, 'workspace.deleted_at': null } },
+      { $sort: { 'stix.id': 1, 'stix.modified': -1, 'workspace.edit_number': -1 } },
       {
         $project: {
           _id: 0,
@@ -180,18 +172,17 @@ class AttackObjectsRepository extends BaseRepository {
       );
     }
 
-    // Build the aggregation
-    const aggregation = [];
-    if (options.versions === 'latest') {
-      // - Group the documents by stix.id, sorted by stix.modified
-      // - Use the first document in each group (according to the value of stix.modified)
-      aggregation.push({ $sort: { 'stix.id': 1, 'stix.modified': -1 } });
-      aggregation.push({ $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } });
-      aggregation.push({ $replaceRoot: { newRoot: '$document' } });
+    const versions = options.versions === 'latest' ? 'latest' : 'all';
+    const aggregation = BaseRepository.libraryHeads(versions);
+    if (options.includeRelationships) {
+      aggregation.push({
+        $unionWith: {
+          coll: Relationship.collection.name,
+          pipeline: BaseRepository.libraryHeads(versions),
+        },
+      });
     }
-
-    // - Then apply query, skip and limit options
-    aggregation.push({ $sort: { 'stix.id': 1 } });
+    aggregation.push({ $sort: { 'stix.id': 1, 'stix.modified': -1 } });
     aggregation.push({ $match: query });
 
     if (typeof options.search !== 'undefined') {
@@ -235,9 +226,7 @@ class AttackObjectsRepository extends BaseRepository {
 
   async retrieveAllWithAttackURLInDescription() {
     const aggregation = [
-      { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-      { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-      { $replaceRoot: { newRoot: '$document' } },
+      ...BaseRepository.libraryHeads(),
       { $sort: { 'stix.id': 1 } },
       {
         $match: {
@@ -253,24 +242,6 @@ class AttackObjectsRepository extends BaseRepository {
     return documents;
   }
 
-  // A lean variant of BaseService.retrieveOneByVersion
-  // TODO merge the two methods by supporting method argument 'lean=false' that toggles .lean() on/off
-  async retrieveOneByVersionLean(stixId, modified) {
-    try {
-      return await this.model
-        .findOne({ 'stix.id': stixId, 'stix.modified': modified })
-        .lean()
-        .exec();
-    } catch (err) {
-      if (err.name === 'CastError') {
-        throw new BadlyFormattedParameterError({ parameterName: 'stixId' });
-      } else if (err.name === 'MongoServerError' && err.code === 11000) {
-        throw new DuplicateIdError();
-      }
-      throw new DatabaseError(err);
-    }
-  }
-
   /**
    * Retrieve all latest versions of objects whose created_by_ref or x_mitre_modified_by_ref
    * matches any of the provided identity refs. Used for organization identity propagation.
@@ -280,9 +251,7 @@ class AttackObjectsRepository extends BaseRepository {
   async retrieveAllLatestByOrgIdentityRefs(identityRefs) {
     try {
       const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         {
           $match: {
             $or: [
@@ -307,9 +276,7 @@ class AttackObjectsRepository extends BaseRepository {
   async retrieveAllLatestActiveByIdentityRef(identityRef) {
     try {
       const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         {
           $match: {
             'stix.revoked': { $in: [null, false] },

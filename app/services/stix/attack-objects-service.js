@@ -12,31 +12,14 @@ class AttackObjectsService extends BaseService {
     return require('./lifecycle-service').deprecationCheck(stixId);
   }
 
-  /**
-   * Override of base class retrieveAll() because:
-   * 1. Adds special handling for relationships
-   * 2. Uses custom pagination logic
-   */
   async retrieveAll(options) {
-    // Get attack objects from repository
-    const results = await this.repository.retrieveAll(options);
-    let documents = results[0].documents;
-
-    // Add relationships from separate collection if not filtering by attackId or search
-    if (!options.attackId && !options.search) {
-      const relationshipsOptions = {
-        includeRevoked: options.includeRevoked,
-        includeDeprecated: options.includeDeprecated,
-        state: options.state,
-        versions: options.versions,
-        lookupRefs: false,
-        includeIdentities: false,
-        lastUpdatedBy: options.lastUpdatedBy,
-      };
-      const relationships = await relationshipsService.retrieveAll(relationshipsOptions);
-      documents = documents.concat(relationships);
-    }
-
+    // Page objects and relationships together; appending relationships after
+    // pagination broke totals, page size, and offsets beyond the last page.
+    const results = await this.repository.retrieveAll({
+      ...options,
+      includeRelationships: !options.attackId && !options.search,
+    });
+    const documents = results[0].documents;
     // Add identities
     await identitiesService.addCreatedByAndModifiedByIdentitiesToAll(documents);
 
@@ -68,6 +51,39 @@ class AttackObjectsService extends BaseService {
 
     // Otherwise use base class implementation
     return super.retrieveVersionById(stixId, modified);
+  }
+
+  async retrieveRevisionPage(reference, offset, limit, requireUnique) {
+    const owner = reference.object_ref.startsWith('relationship--') ? relationshipsService : this;
+    const page = await owner.repository.retrieveRevisionPageLean(
+      reference,
+      offset,
+      limit,
+      requireUnique,
+    );
+    if (page?.data.length)
+      await identitiesService.addCreatedByAndModifiedByIdentitiesToAll(page.data);
+    return page;
+  }
+
+  async retrieveExactEdit(reference, includeProtection = false) {
+    if (
+      typeof reference?.object_ref === 'string' &&
+      reference.object_ref.startsWith('relationship--')
+    ) {
+      return relationshipsService.retrieveExactEdit(reference, includeProtection);
+    }
+    return super.retrieveExactEdit(reference, includeProtection);
+  }
+
+  async retrieveRevisionHead(reference) {
+    if (
+      typeof reference?.object_ref === 'string' &&
+      reference.object_ref.startsWith('relationship--')
+    ) {
+      return relationshipsService.retrieveRevisionHead(reference);
+    }
+    return super.retrieveRevisionHead(reference);
   }
 
   /**

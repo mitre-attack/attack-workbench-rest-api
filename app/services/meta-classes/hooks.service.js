@@ -44,7 +44,7 @@ class ServiceWithHooks {
 
     logger.info(`Emitting event '${eventName}' for ${document.stix.id}`);
 
-    await EventBus.emit(eventName, {
+    await EventBus[options?.operationId ? 'emitRequired' : 'emit'](eventName, {
       stixId: document.stix.id,
       document: document.toObject ? document.toObject() : document,
       type: this.type,

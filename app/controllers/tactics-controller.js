@@ -1,5 +1,6 @@
 'use strict';
 
+const authoringOptions = require('../lib/authoring-options');
 const tacticsService = require('../services/stix/tactics-service');
 const logger = require('../lib/logger');
 const {
@@ -91,8 +92,7 @@ exports.create = async function (req, res, next) {
 
   const options = {
     import: false,
-    userAccountId: req.user?.userAccountId,
-    dryRun: req.query.dryRun === 'true' || req.query.dryRun === true,
+    ...authoringOptions(req),
   };
 
   // Create the tactic
@@ -119,7 +119,7 @@ exports.create = async function (req, res, next) {
 
 exports.updateFull = async function (req, res, next) {
   const tacticData = req.body;
-  const options = { dryRun: req.query.dryRun === 'true' || req.query.dryRun === true };
+  const options = authoringOptions(req);
 
   try {
     const tactic = await tacticsService.updateFull(

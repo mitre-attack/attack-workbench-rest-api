@@ -862,6 +862,7 @@ exports.promoteCandidates = async function promoteCandidates(req, res, next) {
       req.params.id,
       bodyResult.data.object_refs,
       req.user?.userAccountId,
+      bodyResult.data.expected_snapshot,
     );
     logger.debug(`Success: Promoted candidates for track ${req.params.id}`);
     return res.status(200).send(result);

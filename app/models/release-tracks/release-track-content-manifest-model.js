@@ -6,6 +6,7 @@ const exactRevisionSchema = new mongoose.Schema(
   {
     object_ref: { type: String, required: true },
     object_modified: { type: Date, required: true },
+    edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
   },
   { _id: false },
 );
@@ -87,6 +88,7 @@ const entrySchema = new mongoose.Schema(
     },
     object_ref: { type: String, required: true },
     object_modified: { type: Date },
+    edit_number: { type: Number, min: 1, validate: Number.isSafeInteger },
     source: { type: exactRevisionSchema },
     target: { type: exactRevisionSchema },
     // Source-attested serialization hints: false-valued defaults the attested

@@ -1,5 +1,6 @@
 'use strict';
 
+const authoringOptions = require('../lib/authoring-options');
 const softwareService = require('../services/stix/software-service');
 const logger = require('../lib/logger');
 const {
@@ -98,8 +99,7 @@ exports.create = async function (req, res, next) {
   const softwareData = req.body;
   const options = {
     import: false,
-    userAccountId: req.user?.userAccountId,
-    dryRun: req.query.dryRun === 'true' || req.query.dryRun === true,
+    ...authoringOptions(req),
   };
 
   try {
@@ -128,7 +128,7 @@ exports.create = async function (req, res, next) {
 
 exports.updateFull = async function (req, res, next) {
   const softwareData = req.body;
-  const options = { dryRun: req.query.dryRun === 'true' || req.query.dryRun === true };
+  const options = authoringOptions(req);
 
   try {
     const software = await softwareService.updateFull(

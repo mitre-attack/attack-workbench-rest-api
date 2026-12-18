@@ -168,6 +168,8 @@ describe('GET /api/release-tracks/objects/:objectRef/releases', function () {
     const virtual = response.body.data.find((entry) => entry.track_id === virtualTrack);
 
     expect(standardA).toHaveLength(2);
+    expect(typeof standardA[0].auto_promote).toBe('boolean');
+    expect(virtual.auto_promote).toBeUndefined();
     expect(standardA).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

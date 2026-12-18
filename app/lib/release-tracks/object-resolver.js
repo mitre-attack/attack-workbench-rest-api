@@ -49,14 +49,14 @@ function getServiceMap() {
 }
 
 /**
- * Resolve the latest `stix.modified` timestamp for a given STIX object ID.
+ * Resolve the latest revision and its edit from the same read.
  *
  * @param {string} objectRef - A STIX identifier (e.g. "attack-pattern--<uuid>")
- * @returns {Promise<Date>} The most recent modified timestamp for the object
+ * @returns {Promise<Object>} A concrete revision and its edit when numbered.
  * @throws {BadRequestError} If the object type is not recognized
  * @throws {NotFoundError} If the object does not exist in the database
  */
-exports.resolveLatestModified = async function resolveLatestModified(objectRef) {
+exports.resolveLatest = async function resolveLatest(objectRef) {
   const type = objectRef.split('--')[0];
   const serviceMap = getServiceMap();
   const service = serviceMap[type];
@@ -78,5 +78,9 @@ exports.resolveLatestModified = async function resolveLatestModified(objectRef) 
     });
   }
 
-  return new Date(results[0].stix.modified);
+  const edit = results[0].workspace?.edit_number;
+  return {
+    object_modified: new Date(results[0].stix.modified),
+    ...(edit === undefined ? {} : { edit_number: edit }),
+  };
 };

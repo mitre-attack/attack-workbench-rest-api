@@ -1,0 +1,37 @@
+components:
+  parameters:
+    idempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: Required for numbered writes except dry runs. Use a new UUID per operation and reuse it only for an identical retry by the same actor.
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    authoringEnvelope:
+      type: object
+      properties:
+        change:
+          description: Required in numbered storage, omitted in legacy storage. Only first creation omits source.
+          type: object
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 2000
+            source:
+              type: object
+              additionalProperties: false
+              required: [object_ref, object_modified, edit_number]
+              properties:
+                object_ref:
+                  type: string
+                object_modified:
+                  type: string
+                  format: date-time
+                edit_number:
+                  type: integer
+                  minimum: 1
+                  description: Stored edit number, not the zero-based UI label.

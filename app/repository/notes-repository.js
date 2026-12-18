@@ -37,9 +37,7 @@ class NotesRepository extends BaseRepository {
       // - Use the first document in each group (according to the value of stix.modified)
       // - Then apply query, skip and limit options
       const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
+        ...BaseRepository.libraryHeads(),
         { $sort: { 'stix.id': 1 } },
         { $match: query },
       ];
@@ -92,12 +90,7 @@ class NotesRepository extends BaseRepository {
         'stix.x_mitre_deprecated': { $in: [null, false] },
       };
 
-      const aggregation = [
-        { $sort: { 'stix.id': 1, 'stix.modified': -1 } },
-        { $group: { _id: '$stix.id', document: { $first: '$$ROOT' } } },
-        { $replaceRoot: { newRoot: '$document' } },
-        { $match: query },
-      ];
+      const aggregation = [...BaseRepository.libraryHeads(), { $match: query }];
 
       return await this.model.aggregate(aggregation).exec();
     } catch (err) {

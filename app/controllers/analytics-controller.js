@@ -1,5 +1,6 @@
 'use strict';
 
+const authoringOptions = require('../lib/authoring-options');
 const analyticsService = require('../services/stix/analytics-service');
 const logger = require('../lib/logger');
 const { BadlyFormattedParameterError, InvalidQueryStringParameterError } = require('../exceptions');
@@ -94,8 +95,7 @@ exports.create = async function (req, res, next) {
   const analyticData = req.body;
   const options = {
     import: false,
-    userAccountId: req.user?.userAccountId,
-    dryRun: req.query.dryRun === 'true' || req.query.dryRun === true,
+    ...authoringOptions(req),
   };
 
   try {
@@ -113,7 +113,7 @@ exports.create = async function (req, res, next) {
 
 exports.updateFull = async function (req, res, next) {
   const analyticData = req.body;
-  const options = { dryRun: req.query.dryRun === 'true' || req.query.dryRun === true };
+  const options = authoringOptions(req);
 
   try {
     const analytic = await analyticsService.updateFull(

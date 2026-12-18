@@ -21,6 +21,10 @@ exports.migrateDatabase = async function () {
 
   const actionsPending = Boolean(migrationStatus.find((elem) => elem.appliedAt === 'PENDING'));
   if (actionsPending) {
+    if (config.database.revisionStorage === 'numbered') {
+      await client.close();
+      throw new Error('Apply pending legacy migrations before switching to numbered storage');
+    }
     if (config.database.migration.enable) {
       logger.info('Starting database migration...');
       const appliedActions = await up(db, client);
